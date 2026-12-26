@@ -22,7 +22,8 @@
     <button type="button" id="rotate" title="Pivoter d’un quart de tour (R)">Pivoter</button>
     <button type="button" id="fit" title="Voir toute la carte (0)">Tout voir</button>
     <button type="button" class="toggle" id="ghost" title="Montrer en transparence les composants de l’autre face">Autre face</button>
-    <button type="button" class="toggle" id="links" title="Relier entre elles les broches du net choisi">Liaisons</button>
+    <button type="button" class="toggle" id="links" title="Relier par un pointillé les broches de la ligne choisie, quand le fichier n’a pas les pistes">Liaisons</button>
+    <button type="button" id="show" aria-haspopup="true" title="Choisir ce qui est affiché">Affichage</button>
   </div>
 </header>
 <main>
@@ -42,13 +43,17 @@
     <div class="tip" id="tip" hidden></div>
     <div class="welcome" id="welcome">
       <h1>Dépose un boardview ici</h1>
-      <p>Formats lus : .pcb (XZZ, téléphones et consoles), .brd, .bdv, .bvr, .brd2, .cad et .fz.</p>
+      <p>Formats lus : .pcb (XZZ et PADS, téléphones et consoles), .brd, .bdv, .asc, .bvr, .brd2, .cad et .fz.</p>
       <div class="welcome-actions">
         <button type="button" class="primary" id="open2">Ouvrir un fichier</button>
         <button type="button" id="demo">Essayer avec une carte de démonstration</button>
       </div>
       <p class="quiet">Rien n’est envoyé sur Internet. Tes cartes et tes mesures restent sur cet ordinateur.</p>
     </div>
+    <div class="legend-bar" id="legend" hidden></div>
+    <canvas id="map" width="180" height="130" hidden aria-label="Carte entière. Cliquer pour s’y rendre."></canvas>
+    <pre class="dev" id="dev" hidden></pre>
+    <div class="display" id="display" hidden></div>
     <div class="notice" id="notice" role="status" hidden></div>
   </section>
   <aside class="inspector" id="inspector" aria-label="Détails"></aside>
@@ -56,9 +61,13 @@
 <dialog id="dialog"></dialog>
 <input type="file" id="picker" hidden>
 <script src="crypt.js"></script>
+<script src="geo.js"></script>
+<script src="outline.js"></script>
 <script src="xzz.js"></script>
+<script src="pads.js"></script>
 <script src="parsers.js"></script>
 <script src="board.js"></script>
+<script src="check.js"></script>
 <script src="demo.js"></script>
 <script src="app.js"></script>
 </body>

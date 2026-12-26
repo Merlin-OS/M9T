@@ -1,10 +1,14 @@
 /* Lecture des fichiers boardview.
  *
  * Chaque lecteur renvoie le même objet brut :
- *   { format, parts, pins, nails, segs, traces, vias, flat }
- * traces et vias rangent des coordonnées à plat, par nom de net.
+ *   { format, unit, parts, pins, nails, segs, traces, vias, flat, log, expected }
  * Coordonnées en mils (millièmes de pouce), axe Y vers le haut, vu de dessus.
  * Côtés : 'T' dessus, 'B' dessous, 'O' les deux.
+ * traces : par net, à plat, [x1, y1, x2, y2, couche, largeur] ; vias : [x, y, couche].
+ * couche : 1 dessus, 2 dessous, 3 les deux, 0 couche interne ; largeur 0 = inconnue.
+ *
+ * Une donnée illisible n'est jamais remplacée par zéro : elle est écartée et
+ * notée dans log, que la vérification de la carte présente à l'utilisateur.
  */
 var SondeParsers = (function () {
   'use strict';
@@ -56,9 +60,19 @@ var SondeParsers = (function () {
     const v = parseInt(s, 10);
     return Number.isFinite(v) ? v : 0;
   }
+  // Une coordonnée : NaN si le texte n'est pas entièrement un nombre.
+  const coord = (s) => (/^[-+]?(\d+[.,]?\d*|[.,]\d+)(e[-+]?\d+)?$/i.test(s || '') ? parseFloat(s.replace(',', '.')) : NaN);
 
   function emptyRaw(format) {
-    return { format, parts: [], pins: [], nails: [], segs: [], traces: new Map(), vias: new Map(), flat: false };
+    return { format, unit: 1, parts: [], pins: [], nails: [], segs: [], traces: new Map(), vias: new Map(), flat: false, layered: false, log: new Map(), expected: {} };
+  }
+
+  // Garde la trace d'une donnée écartée ou douteuse.
+  function note(raw, code, what) {
+    if (!raw.log.has(code)) raw.log.set(code, { n: 0, items: [] });
+    const entry = raw.log.get(code);
+    entry.n++;
+    if (what && entry.items.length < 200) entry.items.push(String(what));
   }
 
   function polyline(points, close) {
@@ -255,7 +269,10 @@ var SondeParsers = (function () {
         continue;
       }
       const w = words(t);
-      if (block === 3) outline.push([int(w[0]), int(w[1])]);
+      // Un nom de net peut contenir des espaces : il va jusqu'au bout de la ligne.
+      const rest = w.slice(4).join(' ');
+      if (block === 2) raw.expected = { outline: int(w[0]), parts: int(w[1]), pins: int(w[2]), nails: int(w[3]) };
+      else if (block === 3) outline.push([coord(w[0]), coord(w[1])]);
       else if (block === 4) {
         const k = int(w[1]);
         raw.parts.push({
@@ -264,48 +281,95 @@ var SondeParsers = (function () {
           side: k === 1 || (k >= 4 && k < 8) ? 'T' : k === 2 || k >= 8 ? 'B' : 'O',
         });
       } else if (block === 5) {
-        raw.pins.push({ x: int(w[0]), y: int(w[1]), probe: int(w[2]), part: int(w[3]) - 1, net: w[4] || '' });
+        raw.pins.push({ x: coord(w[0]), y: coord(w[1]), probe: int(w[2]), part: int(w[3]) - 1, net: rest });
       } else if (block === 6) {
-        raw.nails.push({ probe: int(w[0]), x: int(w[1]), y: int(w[2]), side: int(w[3]) === 1 ? 'T' : 'B', net: w[4] || '' });
+        raw.nails.push({ probe: int(w[0]), x: coord(w[1]), y: coord(w[2]), side: int(w[3]) === 1 ? 'T' : 'B', net: rest });
       }
     }
     // Certaines variantes ne donnent le net que par le numéro de clou de test.
     const byProbe = new Map(raw.nails.map((n) => [n.probe, n.net]));
     for (const p of raw.pins) if (!p.net) p.net = byProbe.get(p.probe) || '';
+    raw.read = { outline: outline.length };
     raw.segs = polyline(outline, true);
     return raw;
   }
 
   // ----------------------------------------------------------------- .brd2
 
+  // Chaque face est normalement écrite vue de son propre côté : le dessous a son
+  // axe Y retourné (y = hauteur - y). Quelques exports l'écrivent déjà vu à
+  // travers la carte. Les vias départagent : leurs deux bouts portent le même
+  // net au même endroit.
+  function bottomFrame(raw, height) {
+    const top = new Map();
+    const low = [];
+    for (const p of raw.pins.concat(raw.nails)) {
+      if (!p.net || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      if (p.side === 'T') {
+        const id = p.net + '\u0001' + Math.round(p.x);
+        if (!top.has(id)) top.set(id, []);
+        top.get(id).push(p.y);
+      } else if (p.side === 'B') low.push(p);
+    }
+    const axes = new Map();
+    let straight = 0;
+    let turned = 0;
+    for (const p of low) {
+      const near = [];
+      for (const d of [-1, 0, 1]) near.push(...(top.get(p.net + '\u0001' + (Math.round(p.x) + d)) || []));
+      if (near.length > 400) continue;
+      if (near.some((y) => Math.abs(y - p.y) <= 1)) straight++;
+      if (near.some((y) => Math.abs(y - (height - p.y)) <= 1)) turned++;
+      for (const y of near) axes.set(Math.round(y + p.y), (axes.get(Math.round(y + p.y)) || 0) + 1);
+    }
+    const [axis, votes] = [...axes].sort((a, b) => b[1] - a[1])[0] || [0, 0];
+    return { straight, turned, axis, votes };
+  }
+
   function parseBRD2(text) {
     const raw = emptyRaw('BRD2');
     const nets = new Map();
     const outline = [];
     let block = '';
-    let maxY = 0;
+    let height = 0;
+    const count = { BRDOUT: 'outline', PARTS: 'parts', PINS: 'pins', NAILS: 'nails' };
+    const side = (s) => (s === '1' ? 'T' : s === '2' ? 'B' : 'O');
+    const net = (id) => {
+      if (nets.has(id)) return nets.get(id);
+      if (id !== undefined && id !== '0') note(raw, 'net-unknown', 'net n° ' + id);
+      return '';
+    };
     for (const line of linesOf(text)) {
       const t = line.trim();
       if (!t) continue;
       const m = /^(BRDOUT|NETS|PARTS|PINS|NAILS):\s*(.*)$/.exec(t);
       if (m) {
         block = m[1];
-        if (block === 'BRDOUT') maxY = int(words(m[2])[2]);
+        const head = words(m[2]);
+        if (count[block]) raw.expected[count[block]] = int(head[0]);
+        if (block === 'BRDOUT') height = int(head[2]);
         continue;
       }
       const w = words(t);
-      const side = (s) => (s === '1' ? 'T' : s === '2' ? 'B' : 'O');
-      if (block === 'BRDOUT') outline.push([int(w[0]), int(w[1])]);
-      else if (block === 'NETS') nets.set(w[0], w[1] || '');
-      else if (block === 'PARTS') raw.parts.push({ name: w[0], first: int(w[5]), side: side(w[6]), mount: 'smd' });
-      else if (block === 'PINS') {
-        const s = side(w[3]);
-        raw.pins.push({ x: int(w[0]), y: s === 'T' ? int(w[1]) : maxY - int(w[1]), net: nets.get(w[2]) || '', side: s, part: -1 });
-      } else if (block === 'NAILS') {
-        const top = w[4] === '1';
-        raw.nails.push({ probe: int(w[0]), x: int(w[1]), y: top ? int(w[2]) : maxY - int(w[2]), net: nets.get(w[3]) || '', side: top ? 'T' : 'B' });
-      }
+      if (block === 'BRDOUT') outline.push([coord(w[0]), coord(w[1])]);
+      else if (block === 'NETS') nets.set(w[0], w.slice(1).join(' '));
+      else if (block === 'PARTS') raw.parts.push({ name: w[0], frame: w.slice(1, 5).map(coord), first: int(w[5]), side: side(w[6]), mount: 'smd' });
+      else if (block === 'PINS') raw.pins.push({ x: coord(w[0]), y: coord(w[1]), net: net(w[2]), side: side(w[3]), part: -1 });
+      else if (block === 'NAILS') raw.nails.push({ probe: int(w[0]), x: coord(w[1]), y: coord(w[2]), net: net(w[3]), side: w[4] === '1' ? 'T' : 'B' });
     }
+
+    const frame = bottomFrame(raw, height);
+    if (!height) {
+      const ys = raw.pins.map((p) => p.y).filter(Number.isFinite);
+      height = frame.votes >= 5 ? frame.axis : ys.reduce((a, b) => Math.max(a, b), 0);
+      note(raw, frame.votes >= 5 ? 'axis-found' : 'axis-guess', 'axe à ' + height + ' mils');
+    }
+    if (frame.straight >= 8 && frame.straight > 3 * frame.turned) note(raw, 'bottom-straight', frame.straight + ' vias superposés');
+    else {
+      for (const p of raw.pins.concat(raw.nails)) if (p.side !== 'T') p.y = height - p.y;
+      for (const p of raw.parts) if (p.side === 'B') p.frame = [p.frame[0], height - p.frame[1], p.frame[2], height - p.frame[3]];
+    }
+
     raw.parts.forEach((part, i) => {
       const end = i + 1 < raw.parts.length ? raw.parts[i + 1].first : raw.pins.length;
       let through = end > part.first;
@@ -317,8 +381,12 @@ var SondeParsers = (function () {
         part.mount = 'th';
         part.side = 'O';
       }
+      const [x0, y0, x1, y1] = part.frame;
+      if (part.frame.every(Number.isFinite) && x0 !== x1 && y0 !== y1) part.body = [x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0];
+      delete part.frame;
       delete part.first;
     });
+    raw.read = { outline: outline.length };
     raw.segs = polyline(outline, true);
     return raw;
   }
@@ -337,10 +405,44 @@ var SondeParsers = (function () {
     return out;
   }
 
+  // Les outils ICT livrent la même carte en un seul .bdv, ou en fichiers .asc
+  // séparés. Le titre imprimé en tête dit de quelle partie il s'agit.
+  function ascSection(text) {
+    const head = text.slice(0, 3000);
+    if (/Board Outline Contour/i.test(head)) return 'format';
+    if (/Test Fixture Nails/i.test(head)) return 'nails';
+    if (/Part Pins List/i.test(head)) return 'pins';
+    if (/Net Listing/i.test(head)) return 'nets';
+    if (/Parts List/i.test(head)) return 'parts';
+    if (/^\s*Part\s+\S+\s+\([TB]\)/m.test(head)) return 'pins';
+    if (/^\s*\$\d+\s+-?[\d.]+\s+-?[\d.]+/m.test(head)) return 'nails';
+    return '';
+  }
+
+  // Réunit les fichiers .asc d'une carte en un seul texte.
+  function joinASC(files) {
+    const order = ['format', 'pins', 'nails', 'parts', 'nets'];
+    const out = [];
+    for (const bytes of files) {
+      const text = decodeText(bytes);
+      if (/^\s*\*PADS/i.test(text)) throw new BoardError('Ce .asc vient de PADS, un logiciel de conception. Ce n’est pas un boardview.');
+      const name = ascSection(text);
+      if (name) out[order.indexOf(name)] = '<<' + name + '.asc>>\r\n' + text + '\r\n';
+      else if (!text.includes('<<format.asc>>')) throw new BoardError('Un de ces fichiers .asc n’est pas reconnu. Sonde attend format.asc, pins.asc et nails.asc.');
+      else return text;
+    }
+    const all = out.join('');
+    if (!all.includes('<<pins.asc>>')) throw new BoardError('Il manque pins.asc, qui contient les composants. Dépose tous les fichiers .asc de la carte en même temps.');
+    return all;
+  }
+
   function parseBDV(text) {
     const raw = emptyRaw('BDV');
+    raw.unit = 1000;
     const outline = [];
+    const placed = new Map();
     let block = '';
+    let lost = false;
     for (const line of linesOf(text)) {
       const t = line.trim();
       if (!t) continue;
@@ -349,28 +451,47 @@ var SondeParsers = (function () {
         block = m[1].toLowerCase();
         continue;
       }
+      const w = words(t);
       if (block === 'format') {
-        const p = /^(-?[\d.]+)[\s,]+(-?[\d.]+)$/.exec(t);
-        if (p) outline.push([num(p[1]) * 1000, num(p[2]) * 1000]);
+        if (w.length >= 2 && w.length <= 3 && w.every((s) => Number.isFinite(coord(s)))) outline.push([coord(w[0]) * 1000, coord(w[1]) * 1000]);
+        else {
+          const p = /^(-?[\d.]+)\s*,\s*(-?[\d.]+)$/.exec(t);
+          if (p) outline.push([coord(p[1]) * 1000, coord(p[2]) * 1000]);
+        }
       } else if (block === 'pins') {
         const p = /^Part\s+(\S+)\s+\(([TB])\)/.exec(t);
         if (p) {
           raw.parts.push({ name: p[1], side: p[2], mount: 'smd' });
+          lost = false;
           continue;
         }
-        const w = words(t);
-        if (raw.parts.length && w.length >= 5 && /^\d+$/.test(w[0]) && /^-?[\d.]+$/.test(w[2]) && /^-?[\d.]+$/.test(w[3])) {
-          raw.pins.push({ part: raw.parts.length - 1, num: w[1], x: num(w[2]) * 1000, y: num(w[3]) * 1000, net: w[5] || '' });
+        if (/^Part\s/.test(t) && !/\bList\b/i.test(t)) {
+          // En-tête illisible : les broches suivantes ne doivent pas aller au composant d'avant.
+          lost = raw.parts.length > 0;
+          if (lost) note(raw, 'part-unreadable', t);
+          continue;
         }
+        if (!raw.parts.length || w.length < 5 || !/^\d+$/.test(w[0])) continue;
+        // Le net va jusqu'au bout de la ligne, sauf un numéro de clou final.
+        const net = w.slice(5);
+        if (net.length > 1 && /^\d+$/.test(net[net.length - 1])) net.pop();
+        const face = { 0: 'O', 1: 'T', 2: 'B' }[w[4]];
+        raw.pins.push({ part: lost ? -1 : raw.parts.length - 1, num: w[1], x: coord(w[2]) * 1000, y: coord(w[3]) * 1000, side: face, net: net.join(' ') });
       } else if (block === 'nails') {
-        const w = words(t);
         if (/^\D?\d+$/.test(w[0]) && w.length >= 8) {
+          const stop = w.findIndex((s, i) => i > 7 && /^(T|PIN|VIA|\.)$/.test(s));
           raw.nails.push({
-            probe: int(w[0].replace(/^\D/, '')), x: num(w[1]) * 1000, y: num(w[2]) * 1000,
-            side: w[5] === '(T)' ? 'T' : 'B', net: w[7] || '',
+            probe: int(w[0].replace(/^\D/, '')), x: coord(w[1]) * 1000, y: coord(w[2]) * 1000,
+            side: w[5] === '(T)' ? 'T' : 'B', net: w.slice(7, stop < 0 ? 8 : stop).join(' '),
           });
         }
+      } else if (block === 'parts') {
+        const p = /^(\S+)\s+.*\([TB]\)\s+'([^']*)'/.exec(t);
+        if (p) placed.set(p[1], p[2]);
       }
+    }
+    for (const part of raw.parts) {
+      if (placed.has(part.name)) part.pkg = placed.get(part.name);
     }
     raw.segs = polyline(outline, true);
     return raw;
@@ -380,6 +501,7 @@ var SondeParsers = (function () {
 
   function parseBVR1(text) {
     const raw = emptyRaw('BVR');
+    raw.unit = 1000;
     const outline = [];
     let block = '';
     for (const line of linesOf(text)) {
@@ -394,14 +516,14 @@ var SondeParsers = (function () {
       const w = tabs.length >= 8 ? tabs.map((s) => s.trim()) : words(t);
       if (block === 'layout') {
         const p = /^(-?[\d.]+)[\s,]+(-?[\d.]+)/.exec(t);
-        if (p) outline.push([num(p[1]) * 1000, num(p[2]) * 1000]);
+        if (p) outline.push([coord(p[1]) * 1000, coord(p[2]) * 1000]);
       } else if (block === 'pin' && /^\([TB]\)$/.test(w[1])) {
         const last = raw.parts[raw.parts.length - 1];
         if (!last || last.name !== w[0]) raw.parts.push({ name: w[0], side: w[1][1], mount: 'smd' });
-        raw.pins.push({ part: raw.parts.length - 1, num: w[3] || w[2], x: num(w[4]) * 1000, y: num(w[5]) * 1000, net: w[7] || '' });
+        raw.pins.push({ part: raw.parts.length - 1, num: w[3] || w[2], x: coord(w[4]) * 1000, y: coord(w[5]) * 1000, net: w[7] || '' });
       } else if (block === 'nail') {
         const at = w.findIndex((s) => /^\([TB]\)$/.test(s));
-        if (at > 2) raw.nails.push({ x: num(w[1]) * 1000, y: num(w[2]) * 1000, side: w[at][1], net: w[at + 2] || '' });
+        if (at > 2) raw.nails.push({ x: coord(w[1]) * 1000, y: coord(w[2]) * 1000, side: w[at][1], net: w[at + 2] || '' });
       }
     }
     raw.segs = polyline(outline, true);
@@ -412,7 +534,8 @@ var SondeParsers = (function () {
     const raw = emptyRaw('BVR 3');
     let part = null;
     let pin = {};
-    const newPart = () => ({ name: '', side: 'T', mount: 'smd', x: 0, y: 0, pins: [] });
+    const newPart = () => ({ name: '', side: 'T', mount: 'smd', x: 0, y: 0, pins: [], body: null });
+    const list = (s) => words(s.replace(/[(),]/g, ' ')).map(coord);
     part = newPart();
     const sideOf = (s) => (s === 'B' ? 'B' : s === 'O' ? 'O' : 'T');
     for (const line of linesOf(text)) {
@@ -423,39 +546,69 @@ var SondeParsers = (function () {
       switch (key) {
         case 'PART_NAME': part.name = val; break;
         case 'PART_SIDE': part.side = sideOf(val); break;
-        case 'PART_MOUNT': part.mount = val === 'SMD' ? 'smd' : 'th'; break;
-        case 'PART_ORIGIN': [part.x, part.y] = words(val).map(num); break;
+        case 'PART_MOUNT': part.mount = /^(through|th|dip)/i.test(val) ? 'th' : 'smd'; break;
+        case 'PART_ORIGIN': [part.x, part.y] = list(val); break;
+        case 'PART_OUTLINE_RELATIVE': part.body = list(val); break;
         case 'PIN_NUMBER': pin.num = val; break;
         case 'PIN_NAME': pin.name = val; break;
         case 'PIN_SIDE': pin.side = sideOf(val); break;
-        case 'PIN_ORIGIN': [pin.x, pin.y] = words(val).map(num); break;
-        case 'PIN_RADIUS': pin.r = num(val); break;
+        case 'PIN_ORIGIN': [pin.x, pin.y] = list(val); break;
+        case 'PIN_RADIUS': {
+          // Certains exports donnent un couple : (diamètre en pouces, ?).
+          const v = list(val);
+          pin.r = val[0] === '(' ? v[0] * 500 : v[0];
+          break;
+        }
+        case 'PIN_OUTLINE_RELATIVE': pin.shape = list(val); break;
         case 'PIN_NET': pin.net = val; break;
         case 'PIN_END': part.pins.push(pin); pin = {}; break;
         case 'PART_END': {
           const i = raw.parts.length;
-          for (const p of part.pins) {
-            raw.pins.push(Object.assign(p, { part: i, x: (p.x || 0) + part.x, y: (p.y || 0) + part.y, net: p.net || '' }));
+          const body = [];
+          if (part.body && part.body.length >= 6 && part.body.every(Number.isFinite)) {
+            const n = part.body.length;
+            for (let k = 0; k < n; k += 2) body.push(part.body[k] + part.x, part.body[k + 1] + part.y, part.body[(k + 2) % n] + part.x, part.body[(k + 3) % n] + part.y);
           }
-          raw.parts.push({ name: part.name, side: part.side, mount: part.mount });
+          for (const p of part.pins) {
+            // Une broche traversante se voit des deux côtés, même si le fichier la range dessus.
+            raw.pins.push({ part: i, num: p.num, name: p.name, r: p.r, side: part.mount === 'th' ? 'O' : p.side, x: p.x + part.x, y: p.y + part.y, net: p.net || '', shape: p.shape });
+          }
+          raw.parts.push({ name: part.name, side: part.side, mount: part.mount, body });
           part = newPart();
           break;
         }
         case 'OUTLINE_POINTS': {
-          const v = words(val).map(num);
+          const v = list(val);
           const pts = [];
           for (let i = 0; i + 1 < v.length; i += 2) pts.push([v[i], v[i + 1]]);
           raw.segs.push(...polyline(pts, true));
           break;
         }
         case 'OUTLINE_SEGMENTED': {
-          const v = words(val).map(num);
+          const v = list(val);
           for (let i = 0; i + 3 < v.length; i += 4) raw.segs.push([v[i], v[i + 1], v[i + 2], v[i + 3]]);
           break;
         }
       }
     }
+    if (part.name) note(raw, 'part-unreadable', part.name + ' (coupé en fin de fichier)');
+    boxedPads(raw);
     return raw;
+  }
+
+  // Contour de pastille donné coin par coin : on en tire un rectangle centré sur la broche.
+  function boxedPads(raw) {
+    const drawn = raw.pins.filter((p) => p.shape && p.shape.length >= 6 && p.shape.every(Number.isFinite));
+    for (const p of drawn) {
+      const xs = p.shape.filter((_, i) => i % 2 === 0);
+      const ys = p.shape.filter((_, i) => i % 2);
+      const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+      // La broche doit se trouver au milieu de sa pastille, sinon le contour est mal rangé.
+      if (x1 - x0 > 0 && y1 - y0 > 0 && Math.abs(x0 + x1) < (x1 - x0) * 0.6 && Math.abs(y0 + y1) < (y1 - y0) * 0.6) {
+        p.pad = { w: x1 - x0, h: y1 - y0, rot: 0, round: false, dx: (x0 + x1) / 2, dy: (y0 + y1) / 2 };
+      } else note(raw, 'pad-shape', (raw.parts[p.part] || {}).name + ', broche ' + p.num);
+    }
+    for (const p of raw.pins) delete p.shape;
   }
 
   // ---------------------------------------------------------- GenCAD (.cad)
@@ -481,6 +634,102 @@ var SondeParsers = (function () {
     }
   }
 
+  // D'anciens exports KiCad écrivent les arrondis du contour comme un trait qui va du
+  // centre au début de l'arc. L'autre bout de l'arc est le bout de contour resté ouvert
+  // au même rayon. Le remplacement n'est gardé que s'il ferme tout le contour.
+  function rounded(raw) {
+    const segs = raw.segs;
+    const spots = [];
+    const at = (x, y) => {
+      let i = spots.findIndex((s) => Math.hypot(s.x - x, s.y - y) < 0.4);
+      if (i < 0) i = spots.push({ x, y, n: 0 }) - 1;
+      return i;
+    };
+    if (segs.length > 2000) return;
+    const ends = segs.map(([a, b, c, d]) => [at(a, b), at(c, d)]);
+    for (const [p, q] of ends) {
+      spots[p].n++;
+      spots[q].n++;
+    }
+    const open = new Set(spots.map((s, i) => i).filter((i) => spots[i].n % 2));
+    const apart = (i, j) => Math.hypot(spots[i].x - spots[j].x, spots[i].y - spots[j].y);
+    // Un trait qui commence dans le vide est soit un rayon, soit un vrai bord qui touche
+    // la fin d'un arc. Les rayons, plus courts, sont essayés d'abord.
+    const arcs = [];
+    const lines = ends.map(([p, q], i) => ({ i, p, q, r: apart(p, q) })).filter((c) => spots[c.p].n === 1 && c.r > 1).sort((x, y) => x.r - y.r);
+    for (const c of lines) {
+      if (!open.has(c.p)) continue;
+      const ways = [...open].filter((i) => i !== c.p && i !== c.q && Math.abs(apart(c.p, i) - c.r) < 0.4);
+      if (!ways.length) continue;
+      c.end = ways.sort((x, y) => apart(x, c.q) - apart(y, c.q))[0];
+      open.delete(c.p);
+      open.delete(c.end);
+      arcs.push(c);
+    }
+    if (!arcs.length || open.size) return;
+    const drop = new Set(arcs.map((c) => c.i));
+    raw.segs = segs.filter((s, i) => !drop.has(i));
+    for (const c of arcs) {
+      const [o, a, b] = [spots[c.p], spots[c.q], spots[c.end]];
+      const left = (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x) >= 0;
+      raw.segs.push(...(left ? arcSegs(a.x, a.y, b.x, b.y, o.x, o.y) : arcSegs(b.x, b.y, a.x, a.y, o.x, o.y)));
+    }
+    for (const c of arcs) note(raw, 'arc-found', 'rayon de ' + Math.round(c.r) + ' mils');
+  }
+
+  // Certains exports (EasyEDA) décrivent une empreinte à partir de sa première broche,
+  // mais donnent la position de son centre : tout le composant est décalé. Les pistes
+  // tranchent : elles finissent au centre des pastilles. L'empreinte n'est recentrée que
+  // si les bouts de piste tombent juste une fois recentrée, et presque jamais sans.
+  function recentre(raw, shapes, comps, netAt) {
+    const ends = new Map();
+    for (const [net, t] of raw.traces) {
+      for (let i = 0; i < t.length; i += 6) for (const q of [0, 2]) ends.set([net, Math.round(t[i + q]), Math.round(t[i + q + 1])].join('\u0001'), true);
+    }
+    if (!ends.size) return;
+    const votes = new Map();
+    for (const c of comps) {
+      const shape = shapes.get(c.shape);
+      if (!shape || shape.pins.length < 2) continue;
+      if (!votes.has(shape)) {
+        const xs = shape.pins.map((p) => p.x);
+        const ys = shape.pins.map((p) => p.y);
+        votes.set(shape, { cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2, asis: 0, moved: 0, names: [] });
+      }
+      const v = votes.get(shape);
+      if (Math.hypot(v.cx, v.cy) < 4) continue;
+      const mx = c.mirror === 'MIRRORY' ? -1 : 1;
+      const my = c.mirror === 'MIRRORX' ? -1 : 1;
+      const a = (c.rot * Math.PI) / 180;
+      const lands = (p, ox, oy) => {
+        const px = (p.x - ox) * mx;
+        const py = (p.y - oy) * my;
+        const x = Math.round(c.x + px * Math.cos(a) - py * Math.sin(a));
+        const y = Math.round(c.y + px * Math.sin(a) + py * Math.cos(a));
+        const net = netAt(c, p);
+        for (let i = -1; net && i <= 1; i++) for (let j = -1; j <= 1; j++) if (ends.has([net, x + i, y + j].join('\u0001'))) return 1;
+        return 0;
+      };
+      for (const p of shape.pins) {
+        v.asis += lands(p, 0, 0);
+        v.moved += lands(p, v.cx, v.cy);
+      }
+      v.names.push(c.name);
+    }
+    for (const [shape, v] of votes) {
+      if (v.moved < 4 || v.moved < 4 * v.asis) continue;
+      for (const p of shape.pins) {
+        p.x -= v.cx;
+        p.y -= v.cy;
+      }
+      for (let i = 0; i < shape.lines.length; i += 2) {
+        shape.lines[i] -= v.cx;
+        shape.lines[i + 1] -= v.cy;
+      }
+      for (const name of v.names) note(raw, 'recentred', name);
+    }
+  }
+
   function parseGenCAD(text) {
     const raw = emptyRaw('GenCAD');
     let k = 1;
@@ -491,9 +740,14 @@ var SondeParsers = (function () {
     const devices = new Map();
     const comps = [];
     const netOf = new Map();
+    const tracks = new Map();
     let cur = null;
     let signal = '';
+    let art = false;
+    let layer = 3;
+    let width = 0;
     const nodeKey = (c, p) => c + '\u0001' + p;
+    const face = (name) => ({ TOP: 1, BOTTOM: 2, ALL: 3 })[(name || '').toUpperCase()] || 0;
     const grow = (b, x, y) => {
       b.x0 = Math.min(b.x0, x);
       b.y0 = Math.min(b.y0, y);
@@ -510,12 +764,19 @@ var SondeParsers = (function () {
         cur = null;
         continue;
       }
-      const xy = (i) => [num(w[i]) * k, num(w[i + 1]) * k];
+      const xy = (i) => [coord(w[i]) * k, coord(w[i + 1]) * k];
 
       if (section === 'HEADER') {
-        if (key === 'UNITS') k = gencadScale(w);
+        if (key === 'UNITS') {
+          k = gencadScale(w);
+          raw.unit = k;
+        }
       } else if (section === 'BOARD') {
-        if (key === 'LINE') raw.segs.push([...xy(1), ...xy(3)]);
+        // Le contour peut être suivi de dessins (logos, textes) : ils n'en font pas partie.
+        if (/^(ARTWORK|MASK|TEXT|FID)$/.test(key)) art = true;
+        else if (/^(CUTOUT|OUTLINE)$/.test(key)) art = false;
+        else if (art) continue;
+        else if (key === 'LINE') raw.segs.push([...xy(1), ...xy(3)]);
         else if (key === 'ARC') raw.segs.push(...arcSegs(...xy(1), ...xy(3), ...xy(5)));
         else if (key === 'CIRCLE') {
           const [cx, cy] = xy(1);
@@ -528,7 +789,7 @@ var SondeParsers = (function () {
         }
       } else if (section === 'PADS') {
         if (key === 'PAD') {
-          cur = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+          cur = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, type: (w[2] || '').toUpperCase() };
           pads.set(w[1], cur);
         } else if (cur) {
           if (key === 'CIRCLE') {
@@ -548,25 +809,40 @@ var SondeParsers = (function () {
         }
       } else if (section === 'PADSTACKS') {
         if (key === 'PADSTACK') {
-          cur = { drilled: num(w[2]) !== 0, top: false, bottom: false, pad: null };
+          cur = { drilled: num(w[2]) !== 0, faces: 0, inner: false, copper: false, pads: {} };
           stacks.set(w[1], cur);
         } else if (key === 'PAD' && cur) {
           const l = (w[2] || '').toUpperCase();
-          if (l === 'TOP') cur.top = true;
-          if (l === 'BOTTOM') cur.bottom = true;
-          if (!cur.pad) cur.pad = w[1];
+          const f = face(l);
+          cur.faces |= f;
+          if (/^INNER/.test(l)) cur.inner = true;
+          if (f || cur.inner || !/MASK|PASTE|SILK/.test(l)) cur.copper = true;
+          const rank = f ? 'copper' : 'other';
+          if (!cur.pads[rank]) cur.pads[rank] = { name: w[1], rot: num(w[3]) };
         }
+      } else if (section === 'TRACKS') {
+        if (key === 'TRACK') tracks.set(w[1], num(w[2]) * k);
       } else if (section === 'SHAPES') {
         if (key === 'SHAPE') {
-          cur = [];
+          cur = { pins: [], lines: [] };
           shapes.set(w[1], cur);
         } else if (key === 'PIN' && cur) {
           const [x, y] = xy(3);
-          cur.push({ num: w[1], stack: w[2], x, y });
+          cur.pins.push({ num: w[1], stack: w[2], x, y, rot: num(w[6]) });
+        } else if (key === 'LINE' && cur) cur.lines.push(...xy(1), ...xy(3));
+        else if (key === 'ARC' && cur) for (const seg of arcSegs(...xy(1), ...xy(3), ...xy(5))) cur.lines.push(...seg);
+        else if (key === 'CIRCLE' && cur) {
+          const [cx, cy] = xy(1);
+          const r = num(w[3]) * k;
+          if (r > 0) for (const seg of arcSegs(cx + r, cy, cx + r, cy, cx, cy)) cur.lines.push(...seg);
+        } else if (key === 'RECTANGLE' && cur) {
+          const [x, y] = xy(1);
+          const [dx, dy] = xy(3);
+          for (const seg of polyline([[x, y], [x + dx, y], [x + dx, y + dy], [x, y + dy]], true)) cur.lines.push(...seg);
         }
       } else if (section === 'COMPONENTS') {
         if (key === 'COMPONENT') {
-          cur = { name: w[1] || '', x: 0, y: 0, side: 'T', rot: 0, shape: '', mirror: '', flip: false, device: '', value: '' };
+          cur = { name: w[1] || '', x: 0, y: 0, side: 'T', rot: 0, shape: '', mirror: '', device: '', value: '', sheet: '', text: '' };
           comps.push(cur);
         } else if (cur) {
           if (key === 'PLACE') [cur.x, cur.y] = xy(1);
@@ -575,9 +851,10 @@ var SondeParsers = (function () {
           else if (key === 'SHAPE') {
             cur.shape = w[1] || '';
             cur.mirror = (w[2] || '').toUpperCase();
-            cur.flip = (w[3] || '').toUpperCase() === 'FLIP';
           } else if (key === 'DEVICE') cur.device = w.slice(1).join(' ');
           else if (key === 'VALUE') cur.value = w.slice(1).join(' ');
+          else if (key === 'SHEET') cur.sheet = (/(?:^|,)\s*Value:\s*(.+)$/i.exec(w[1] || '') || [])[1] || '';
+          else if (key === 'TEXT' && !cur.text && w[7] && w[7] !== cur.name && !/^[%$]|REF\*\*/.test(w[7])) cur.text = w[7];
         }
       } else if (section === 'DEVICES') {
         if (key === 'DEVICE') {
@@ -601,45 +878,92 @@ var SondeParsers = (function () {
           if (!map.has(signal)) map.set(signal, []);
           map.get(signal).push(...values);
         };
-        if (key === 'ROUTE') signal = w.slice(1).join(' ');
-        else if (key === 'LINE') add(raw.traces, [...xy(1), ...xy(3)]);
-        else if (key === 'ARC') for (const seg of arcSegs(...xy(1), ...xy(3), ...xy(5))) add(raw.traces, seg);
-        else if (key === 'VIA') add(raw.vias, xy(2));
+        if (key === 'ROUTE') {
+          signal = w.slice(1).join(' ');
+          layer = 3;
+          width = 0;
+        } else if (key === 'LAYER') {
+          layer = face(w[1]);
+          raw.layered = true;
+        } else if (key === 'TRACK') width = tracks.get(w[1]) || 0;
+        // Une plume de moins d'un mil trace le bord d'une zone de cuivre, pas une piste.
+        else if (key === 'LINE' || key === 'ARC') {
+          if (width > 0 && width <= 1.05) note(raw, 'pour');
+          else if (key === 'LINE') add(raw.traces, [...xy(1), ...xy(3), layer, width]);
+          else for (const seg of arcSegs(...xy(1), ...xy(3), ...xy(5))) add(raw.traces, [...seg, layer, width]);
+        } else if (key === 'VIA') add(raw.vias, [...xy(2), (stacks.get(w[1]) || {}).faces || 3]);
       }
     }
 
+    rounded(raw);
+    recentre(raw, shapes, comps, (c, p) => netOf.get(nodeKey(c.name, p.num)) || '');
+
+    const named = [...stacks.values()].some((s) => s.copper);
     const seen = new Set();
+    const used = new Set();
     for (const c of comps) {
       const id = [c.side, c.x, c.y, c.shape, c.name].join('\u0001');
       if (seen.has(id)) continue;
       seen.add(id);
-      const shape = shapes.get(c.shape) || [];
-      const dev = devices.get(c.device) || devices.get(c.device.replace(/ /g, '_')) || {};
-      const through = shape.some((p) => (stacks.get(p.stack) || {}).drilled);
+      if (!shapes.has(c.shape)) note(raw, 'shape-unknown', c.name);
+      const shape = shapes.get(c.shape) || { pins: [], lines: [] };
+      const dev = devices.get(c.device) || devices.get(c.device.replace(/ /g, '_')) || devices.get(c.name) || {};
+      // KiCad et EasyEDA n'ont pas de champ VALUE : la valeur est dans SHEET ou dans le texte imprimé.
+      const value = c.value || dev.value || c.sheet || c.text;
+      let desc = dev.part || (/^DEV_/.test(c.device) || c.device.startsWith(c.name + '_') ? '' : c.device);
+      // Certains exports collent le repère après la référence, ou ne mettent qu'un numéro.
+      if (desc.endsWith(' ' + c.name)) desc = desc.slice(0, -c.name.length - 1);
+      if (/^Device\d+$/i.test(desc)) desc = '';
+      const through = shape.pins.some((p) => (stacks.get(p.stack) || {}).drilled);
       const index = raw.parts.length;
-      raw.parts.push({
-        name: c.name, side: through ? 'O' : c.side, mount: through ? 'th' : 'smd',
-        value: c.value || dev.value || '', desc: dev.part || c.device || '', pkg: c.shape,
-      });
+      const mirrored = /^MIRROR[XY]$/.test(c.mirror);
+      const mx = c.mirror === 'MIRRORY' ? -1 : 1;
+      const my = c.mirror === 'MIRRORX' ? -1 : 1;
       const a = (c.rot * Math.PI) / 180;
       const cos = Math.cos(a);
       const sin = Math.sin(a);
-      const mx = c.mirror === 'MIRRORY' ? -1 : 1;
-      const my = c.mirror === 'MIRRORX' ? -1 : 1;
-      for (const p of shape) {
+      const turn = (x, y) => [x * mx * cos - y * my * sin, x * mx * sin + y * my * cos];
+      const body = [];
+      for (let i = 0; i < shape.lines.length; i += 2) {
+        const [x, y] = turn(shape.lines[i], shape.lines[i + 1]);
+        body.push(c.x + x, c.y + y);
+      }
+      raw.parts.push({
+        name: c.name, side: through ? 'O' : c.side, mount: through ? 'th' : 'smd',
+        value, desc: desc === value ? '' : desc, pkg: c.shape, body, rot: a,
+      });
+      for (const p of shape.pins) {
+        const key = nodeKey(c.name, p.num);
+        used.add(key);
         const st = stacks.get(p.stack);
-        const box = pads.get(st ? st.pad : p.stack);
-        const px = p.x * mx;
-        const py = p.y * my;
-        const pin = {
-          part: index, num: p.num, net: netOf.get(nodeKey(c.name, p.num)) || '',
-          x: c.x + px * cos - py * sin, y: c.y + px * sin + py * cos,
-          side: through && (!st || st.drilled || (st.top && st.bottom)) ? 'O' : c.side,
-        };
-        if (box && box.x1 > box.x0) pin.r = Math.min(box.x1 - box.x0, box.y1 - box.y0) / 2;
+        // Une ouverture dans la pâte à souder n'est pas une broche : il n'y a pas de cuivre.
+        if (named && st && !st.copper) {
+          note(raw, 'no-copper', c.name);
+          continue;
+        }
+        // Face de la pastille. Une empreinte marquée MIRROR est décrite vue du dessus :
+        // posée dessous, ses faces s'échangent.
+        let side = c.side;
+        const faces = st ? st.faces : 0;
+        if (st && st.drilled) side = 'O';
+        else if (faces === 3) side = 'O';
+        else if (faces) side = (faces === 1) !== (mirrored && c.side === 'B') ? 'T' : 'B';
+        const [x, y] = turn(p.x, p.y);
+        // KiCad écrit « none » pour une pastille sans numéro.
+        const pin = { part: index, num: p.num === 'none' ? '' : p.num, net: netOf.get(key) || '', x: c.x + x, y: c.y + y, side };
+        const pick = st ? st.pads.copper || st.pads.other : { name: p.stack, rot: 0 };
+        const box = pick && pads.get(pick.name);
+        if (box && box.x1 > box.x0 && box.y1 > box.y0) {
+          const own = ((p.rot + pick.rot) * Math.PI) / 180;
+          const ox = (box.x0 + box.x1) / 2;
+          const oy = (box.y0 + box.y1) / 2;
+          const [dx, dy] = turn(ox * Math.cos(own) - oy * Math.sin(own), ox * Math.sin(own) + oy * Math.cos(own));
+          pin.pad = { w: box.x1 - box.x0, h: box.y1 - box.y0, rot: a + mx * my * own, round: /^(ROUND|OBLONG|FINGER)/.test(box.type), dx, dy };
+        }
         raw.pins.push(pin);
       }
     }
+    for (const [key, net] of netOf) if (!used.has(key)) note(raw, 'node-unknown', key.replace('\u0001', ', broche ') + ' (' + net + ')');
     return raw;
   }
 
@@ -647,6 +971,7 @@ var SondeParsers = (function () {
 
   function parsePanelCAD(text) {
     const raw = emptyRaw('CAD');
+    raw.unit = 1000;
     const ids = new Map();
     const rows = linesOf(text).map((l) => l.trim()).filter(Boolean).map(words);
     const clean = (n) => (n || '').replace(/^\//, '');
@@ -661,10 +986,9 @@ var SondeParsers = (function () {
         let cut = w[1].lastIndexOf('-');
         if (!ids.has(w[1].slice(0, cut))) cut = w[1].indexOf('-');
         const part = ids.get(cut < 0 ? w[1] : w[1].slice(0, cut));
-        if (part === undefined) continue;
-        raw.pins.push({ part, num: cut < 0 ? '' : w[1].slice(cut + 1), x: num(w[2]) * 1000, y: num(w[3]) * 1000, net: clean(w[8]) });
+        raw.pins.push({ part: part === undefined ? -1 : part, num: cut < 0 ? '' : w[1].slice(cut + 1), x: coord(w[2]) * 1000, y: coord(w[3]) * 1000, net: clean(w[8]) });
       } else if (w[0] === 'NET') net = clean(w[1]);
-      else if (w[0] === 'N_VIA') raw.nails.push({ net, x: num(w[1]) * 1000, y: num(w[2]) * 1000, side: num(w[4]) === 1 ? 'T' : 'B', via: true });
+      else if (w[0] === 'N_VIA') raw.nails.push({ net, x: coord(w[1]) * 1000, y: coord(w[2]) * 1000, side: num(w[4]) === 1 ? 'T' : 'B', via: true });
     }
     return raw;
   }
@@ -694,14 +1018,34 @@ var SondeParsers = (function () {
         raw.parts.push({ name: f[1], pkg: f[3] || '', side: f[4] === 'YES' ? 'B' : 'T', mount: 'smd' });
       } else if (block === 'NET_NAME') {
         const part = ids.get(f[2]);
-        if (part === undefined) continue;
         // Selon la variante, le vrai repère de broche est en 3e ou 4e colonne.
         const real = f[3] && f[3] !== '0';
-        const pin = { part, net: f[1], num: real ? f[3] : f[4], name: real ? f[4] : '', x: num(f[5]) * k, y: num(f[6]) * k };
-        if (num(f[8]) > 0) pin.r = num(f[8]) * k;
+        const pin = { part: part === undefined ? -1 : part, net: f[1], num: real ? f[3] : f[4], name: real ? f[4] : '', x: coord(f[5]), y: coord(f[6]) };
+        if (num(f[8]) > 0) pin.r = num(f[8]);
         raw.pins.push(pin);
       } else if (block === 'TESTVIA') {
-        raw.nails.push({ net: f[2], x: num(f[6]) * k, y: num(f[7]) * k, side: f[8] === 'T' ? 'T' : 'B' });
+        raw.nails.push({ net: f[2], x: coord(f[6]), y: coord(f[7]), side: f[8] === 'T' ? 'T' : 'B' });
+      }
+    }
+    if (k !== 1) {
+      // Beaucoup de fichiers annoncent des millimètres mais sont écrits en mils.
+      // Une carte mesure moins de 700 mm : au-delà, l'annonce est fausse.
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const p of raw.pins) {
+        if (!Number.isFinite(p.x)) continue;
+        lo = Math.min(lo, p.x);
+        hi = Math.max(hi, p.x);
+      }
+      if (hi - lo > 700) {
+        note(raw, 'unit-wrong', Math.round(hi - lo) + ' de large');
+        k = 1;
+      }
+      raw.unit = k;
+      for (const p of raw.pins.concat(raw.nails)) {
+        p.x *= k;
+        p.y *= k;
+        if (p.r) p.r *= k;
       }
     }
     // Deuxième bloc : la nomenclature (référence fabricant et description).
@@ -714,7 +1058,7 @@ var SondeParsers = (function () {
         if (f.length < 4) continue;
         for (const ref of f[3].split(/[\s,]+/)) {
           const part = ids.get(ref);
-          if (part !== undefined) raw.parts[part].desc = f[1];
+          if (part !== undefined) raw.parts[part].desc = f[1].replace(/^\/\//, '');
         }
       }
     }
@@ -723,8 +1067,48 @@ var SondeParsers = (function () {
 
   // ------------------------------------------------------------- détection
 
+  // Dernier contrôle, commun à tous les formats : rien d'illisible ne passe, et
+  // chaque point garde ses coordonnées d'origine (sx, sy) pour la vérification.
+  function settle(raw) {
+    const name = (p) => (raw.parts[p.part] ? raw.parts[p.part].name + ', broche ' : 'broche ') + (p.num || p.name || '?');
+    const ok = (p) => Number.isFinite(p.x) && Number.isFinite(p.y);
+    raw.counts = Object.assign({ parts: raw.parts.length, pins: raw.pins.length, nails: raw.nails.length }, raw.read);
+    raw.pins = raw.pins.filter((p) => ok(p) || note(raw, 'pin-coord', name(p)));
+    raw.nails = raw.nails.filter((p) => ok(p) || note(raw, 'nail-coord', p.net || p.name));
+    raw.segs = raw.segs.filter((s) => s.every(Number.isFinite) || note(raw, 'outline-coord'));
+    for (const [map, step] of [[raw.traces, 6], [raw.vias, 3]]) {
+      for (const [net, list] of map) {
+        if (list.every(Number.isFinite)) continue;
+        const kept = [];
+        for (let i = 0; i < list.length; i += step) {
+          const one = list.slice(i, i + step);
+          if (one.every(Number.isFinite)) kept.push(...one);
+          else note(raw, 'trace-coord', net);
+        }
+        map.set(net, kept);
+      }
+    }
+    for (const p of raw.pins) {
+      if (!raw.parts[p.part]) {
+        note(raw, 'pin-orphan', (p.net || 'sans net') + ' en ' + Math.round(p.x) + ', ' + Math.round(p.y));
+        p.part = -1;
+      }
+      if (!(p.r > 0)) p.r = 0;
+    }
+    for (const part of raw.parts) if (part.body && !part.body.every(Number.isFinite)) part.body = null;
+    for (const p of raw.pins.concat(raw.nails)) {
+      p.sx = p.x;
+      p.sy = p.y;
+    }
+    return raw;
+  }
+
   // keys : { xzz, fz }, clés de l'utilisateur déjà converties, ou absentes.
   function parseRaw(bytes, fileName, keys) {
+    return settle(readAny(bytes, fileName, keys));
+  }
+
+  function readAny(bytes, fileName, keys) {
     const ext = (/\.([^.]+)$/.exec(fileName || '') || ['', ''])[1].toLowerCase();
     const head = latin1(bytes.subarray(0, 4096));
     const has = (s) => head.includes(s);
@@ -735,19 +1119,22 @@ var SondeParsers = (function () {
 
     if (BRD_MAGIC.every((b, i) => bytes[i] === b) || (has('str_length:') && has('var_data:'))) return parseBRD(bytes);
     if (has('dd:1.3?,r?-=bb')) return parseBDV(decodeText(decodeBDV(bytes)));
-    if (has('<<format.asc>>')) return parseBDV(decodeText(bytes));
+    if (has('<<format.asc>>') || has('<<pins.asc>>') || has('<<nails.asc>>')) return parseBDV(decodeText(bytes));
     if (has('BVRAW_FORMAT_1')) return parseBVR1(decodeText(bytes));
     if (has('BVRAW_FORMAT_3')) return parseBVR3(decodeText(bytes));
     if (/\$HEADER[\s\S]*GENCAD/i.test(head)) return parseGenCAD(decodeText(bytes));
     if (has('BRDOUT:')) return parseBRD2(decodeText(bytes));
     if (has('###Panel Added')) return parsePanelCAD(decodeText(bytes));
-    if (SondeXZZ.matches(bytes)) return SondeXZZ.parse(bytes, keys && keys.xzz, { BoardError, KeyError, emptyRaw, polyline });
+    if (SondePADS.matches(bytes)) return SondePADS.parse(bytes, { BoardError, emptyRaw, polyline, note, decodeText });
+    if (SondeXZZ.matches(bytes)) return SondeXZZ.parse(bytes, keys && keys.xzz, { BoardError, KeyError, emptyRaw, polyline, note });
     if (ext === 'fz' || zlibAt(bytes, 4)) return parseFZ(bytes, keys && keys.fz);
 
-    if (ext === 'tvw' || ext === 'bv' || ext === 'pcb') throw new BoardError('Le format .' + ext + ' n’est pas pris en charge. Essaie une version .brd, .bdv, .bvr, .cad ou .pcb XZZ de la même carte.');
+    if (ext === 'asc') return parseBDV(joinASC([bytes]));
+
+    if (ext === 'tvw' || ext === 'bv' || ext === 'pcb') throw new BoardError('Le format .' + ext + ' n’est pas pris en charge. Essaie une version .brd, .bdv, .bvr, .cad ou .pcb (XZZ ou PADS) de la même carte.');
     if (ext === 'brd') throw new BoardError('Ce .brd vient d’un logiciel de conception (Allegro ou Eagle), ce n’est pas un boardview.');
-    throw new BoardError('Format non reconnu. Sonde ouvre les fichiers .pcb (XZZ), .brd, .bdv, .bvr, .brd2, .cad et .fz.');
+    throw new BoardError('Format non reconnu. Sonde ouvre les fichiers .pcb (XZZ ou PADS), .brd, .bdv, .asc, .bvr, .brd2, .cad et .fz.');
   }
 
-  return { parseRaw, inflate, decodeText, BoardError, KeyError };
+  return { parseRaw, inflate, decodeText, joinASC, note, BoardError, KeyError };
 })();

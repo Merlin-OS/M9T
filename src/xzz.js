@@ -3,7 +3,7 @@
  * Le contour, les nets, les pistes et les points de test sont en clair. Les
  * composants sont chiffrés en DES : la clé de l'utilisateur est nécessaire.
  * Les deux faces sont dessinées côte à côte dans le fichier, chacune vue de
- * son propre côté ; on garde cette disposition (raw.flat).
+ * son propre côté (raw.flat) ; SondeOutline les replie ensuite.
  */
 var SondeXZZ = (function () {
   'use strict';
@@ -56,7 +56,7 @@ var SondeXZZ = (function () {
   }
 
   function parse(input, key, tools) {
-    const { BoardError, KeyError, emptyRaw, polyline } = tools;
+    const { BoardError, KeyError, emptyRaw, polyline, note } = tools;
     const broken = () => new BoardError('Ce .pcb est incomplet ou abîmé.');
     if (!key) throw new KeyError('xzz', false);
 
@@ -72,6 +72,7 @@ var SondeXZZ = (function () {
     const decrypt = SondeCrypt.desDecryptor(key);
     const raw = emptyRaw('PCB (XZZ)');
     raw.flat = true;
+    raw.unit = SCALE / 10000;
 
     try {
       const main = view.getUint32(0x20, true) + 0x20;
@@ -96,10 +97,10 @@ var SondeXZZ = (function () {
         else if (type === 0x01) readArc(view, from, size, nets);
         else if (type === 0x02 && size >= 28) {
           const net = nets.get(view.getUint32(from + 24, true));
-          if (net) push(raw.vias, net, [mil(view, from), mil(view, from + 4)]);
+          if (net) push(raw.vias, net, [mil(view, from), mil(view, from + 4), view.getUint32(from + 16, true) * 100 + view.getUint32(from + 20, true)]);
         } else if (type === 0x09) {
           const pad = readPad(view, bytes, from, from + size, nets);
-          raw.nails.push({ x: pad.x, y: pad.y, r: pad.r, net: pad.net, side: 'T', name: pad.num, diode: pad.diode });
+          raw.nails.push({ x: pad.x, y: pad.y, r: pad.r, pad: pad.pad, net: pad.net, side: 'T', name: /^\d*$/.test(pad.num) ? 'TP' + (raw.nails.length + 1) : pad.num, diode: pad.diode, through: pad.drill > 0 });
         }
       }
     } catch (e) {
@@ -108,7 +109,15 @@ var SondeXZZ = (function () {
     }
 
     // Certains fichiers écrivent la même taille factice sur toutes les broches.
-    if (raw.pins.length > 100 && raw.pins.every((p) => p.r === raw.pins[0].r)) for (const p of raw.pins) p.r = 0;
+    if (raw.pins.length > 100 && raw.pins.every((p) => p.r === raw.pins[0].r)) {
+      note(raw, 'pad-filler', raw.pins[0].r * 2 + ' mils partout');
+      for (const p of raw.pins) {
+        p.r = 0;
+        p.pad = null;
+      }
+    }
+    tidyPads();
+    layers();
     dropSerialValues();
     if (mark >= 0) readTail(bytes.subarray(mark + MARK.length));
     return raw;
@@ -144,7 +153,7 @@ var SondeXZZ = (function () {
       if (layer === OUTLINE) raw.segs.push(seg);
       else if (layer >= 1 && layer <= 16 && size >= 28) {
         const net = nets.get(v.getUint32(at + 24, true));
-        if (net) push(raw.traces, net, seg);
+        if (net) push(raw.traces, net, [...seg, layer, mil(v, at + 20)]);
       }
     }
 
@@ -164,7 +173,7 @@ var SondeXZZ = (function () {
       if (layer === OUTLINE) raw.segs.push(...segs);
       else {
         const net = nets.get(v.getUint32(at + 28, true));
-        if (net) for (const s of segs) push(raw.traces, net, s);
+        if (net) for (const s of segs) push(raw.traces, net, [...s, layer, mil(v, at + 24)]);
       }
     }
 
@@ -176,8 +185,13 @@ var SondeXZZ = (function () {
       if (name + len + 36 > end) throw broken();
       pad.num = str(b.subarray(name, name + len));
       const geo = name + len;
-      pad.r = Math.min(mil(v, geo), mil(v, geo + 4)) / 2;
-      pad.net = nets.get(v.getUint32(geo + 32, true)) || '';
+      const w = mil(v, geo);
+      const h = mil(v, geo + 4);
+      pad.r = Math.min(w, h) / 2;
+      if (w > 0 && h > 0) pad.pad = { w, h, rot: (mil(v, at + 16) * Math.PI) / 180, round: b[geo + 8] !== 2, dx: 0, dy: 0 };
+      const id = v.getUint32(geo + 32, true);
+      pad.net = nets.get(id) || '';
+      if (id && !nets.has(id)) note(raw, 'net-unknown', 'net n° ' + id);
       if (geo + 40 <= end) {
         const n = v.getUint32(geo + 36, true);
         if (n > 0 && n < 12 && geo + 40 + n <= end) pad.diode = str(b.subarray(geo + 40, geo + 40 + n));
@@ -202,7 +216,7 @@ var SondeXZZ = (function () {
       const nameLen = v.getUint32(at + 31, true);
       const part = {
         name: str(b.subarray(at + 35, at + 35 + nameLen)), pkg: str(b.subarray(26, 26 + pkgLen)),
-        side: 'T', mount: 'smd', value: '',
+        side: 'T', mount: 'smd', value: '', body: [],
       };
       const index = raw.parts.length;
       raw.parts.push(part);
@@ -217,11 +231,59 @@ var SondeXZZ = (function () {
         if (type === 0x09) {
           const pad = readPad(v, b, from, at, nets);
           if (pad.drill > 0) part.mount = 'th';
-          raw.pins.push({ part: index, num: pad.num, x: pad.x, y: pad.y, r: pad.r, net: pad.net, side: 'T', diode: pad.diode });
+          raw.pins.push({ part: index, num: pad.num, x: pad.x, y: pad.y, r: pad.r, pad: pad.pad, net: pad.net, side: 'T', diode: pad.diode, through: pad.drill > 0 });
+        } else if (type === 0x05 && size >= 20) {
+          part.body.push(mil(v, from + 4), mil(v, from + 8), mil(v, from + 12), mil(v, from + 16));
         } else if (type === 0x06 && size > 30 && !part.value) {
           const text = str(b.subarray(from + 30, at));
           if (text !== part.name) part.value = text;
         }
+      }
+    }
+
+    // Le fichier donne un seul angle par composant : sur une puce à quatre côtés, la
+    // moitié des pastilles allongées est donc tournée à tort. Deux pastilles d'un même
+    // composant ne se touchent jamais : c'est ce qui permet de les remettre droites.
+    function tidyPads() {
+      const byPart = raw.parts.map(() => []);
+      for (const p of raw.pins) if (p.pad) byPart[p.part].push(p);
+      for (const pins of byPart) {
+        const long = pins.filter((p) => Math.max(p.pad.w, p.pad.h) > Math.min(p.pad.w, p.pad.h) * 1.05);
+        if (!long.length || pins.length > 3000) continue;
+        const reach = Math.max(...pins.map((p) => Math.max(p.pad.w, p.pad.h)));
+        const near = SondeGeo.grid(pins, (p) => [p.x, p.y, p.x, p.y], Math.max(reach, 1));
+        const clash = (p) => near(p.x - reach, p.y - reach, p.x + reach, p.y + reach)
+          .some((q) => q !== p && (q.x !== p.x || q.y !== p.y) && SondeGeo.distance(p, q.x, q.y) < Math.min(q.pad.w, q.pad.h) / 2 - 0.05);
+        for (const p of long) {
+          if (!clash(p)) continue;
+          p.pad.rot += Math.PI / 2;
+          if (!clash(p)) continue;
+          const d = Math.min(p.pad.w, p.pad.h);
+          p.pad = { w: d, h: d, rot: 0, round: true, dx: 0, dy: 0 };
+          note(raw, 'pad-shape', raw.parts[p.part].name + ', broche ' + p.num);
+        }
+      }
+    }
+
+    // Numéros de couche du fichier vers dessus (1), dessous (2) ou interne (0). La
+    // première couche de cuivre est celle d'une face, la dernière celle de l'autre.
+    function layers() {
+      let low = Infinity;
+      let high = -Infinity;
+      for (const list of raw.traces.values()) {
+        for (let i = 4; i < list.length; i += 6) {
+          if (list[i] < low) low = list[i];
+          if (list[i] > high) high = list[i];
+        }
+      }
+      for (const list of raw.vias.values()) {
+        for (let i = 2; i < list.length; i += 3) high = Math.max(high, list[i] % 100);
+      }
+      raw.layered = Number.isFinite(low);
+      const face = (n) => (n === 1 ? 1 : n === high ? 2 : 0);
+      for (const list of raw.traces.values()) for (let i = 4; i < list.length; i += 6) list[i] = face(list[i]);
+      for (const list of raw.vias.values()) {
+        for (let i = 2; i < list.length; i += 3) list[i] = face(Math.floor(list[i] / 100)) | face(list[i] % 100);
       }
     }
 
@@ -233,10 +295,12 @@ var SondeXZZ = (function () {
       if (new Set(values).size > values.length * 0.95 && serial > values.length * 0.8) for (const p of raw.parts) p.value = '';
     }
 
-    // Fin du fichier : valeurs de diode de référence et vrais noms.
+    // Fin du fichier : valeurs de référence, description des nets et vrais noms.
     function readTail(tail) {
       const diodes = new Map();
       const perNet = new Map();
+      const volts = new Map();
+      const about = new Map();
       let json = null;
       let start = 0;
       let section = '';
@@ -260,6 +324,12 @@ var SondeXZZ = (function () {
         } else if (section.startsWith('阻值')) {
           const net = /^([^=]+)=(OL|\d+)\.?$/.exec(line);
           if (net) perNet.set(net[1], net[2]);
+        } else if (section.startsWith('电压')) {
+          const net = /^([^=]+)=(\d+(?:[.,]\d+)?)\s*(m?)V?$/i.exec(line);
+          if (net) volts.set(net[1], parseFloat(net[2].replace(',', '.')) / (net[3] ? 1000 : 1));
+        } else if (section.startsWith('信号')) {
+          const net = /^([^=]+)=(.+)$/.exec(line);
+          if (net) about.set(net[1], net[2].trim());
         }
       }
 
@@ -276,7 +346,9 @@ var SondeXZZ = (function () {
       const values = new Map(list(json && json.part).filter((p) => p.value).map((p) => [p.reference, String(p.value)]));
 
       for (const pin of raw.pins) {
-        const d = diodes.get(raw.parts[pin.part].name + '\u0001' + pin.num);
+        // Une mesure peut être rangée sous le nom interne ou sous le vrai nom.
+        const name = raw.parts[pin.part].name;
+        const d = diodes.get(name + '\u0001' + pin.num) || diodes.get(aliases.get(name) + '\u0001' + pin.num);
         if (d !== undefined) pin.diode = d;
       }
       for (const part of raw.parts) {
@@ -291,7 +363,7 @@ var SondeXZZ = (function () {
       const netNames = new Set(raw.pins.map((p) => p.net));
       const rename = new Map();
       for (const n of list(json && json.net)) {
-        if (n.name && n.alias && netNames.has(n.name) && !netNames.has(n.alias)) {
+        if (n.name && n.alias && !/^\d+$/.test(n.alias) && netNames.has(n.name) && !netNames.has(n.alias)) {
           rename.set(n.name, n.alias);
           netNames.add(n.alias);
         }
@@ -307,7 +379,10 @@ var SondeXZZ = (function () {
           }
         }
       }
-      raw.netDiodes = perNet;
+      const final = (map) => new Map([...map].map(([name, v]) => [rename.get(name) || name, v]));
+      raw.netDiodes = final(perNet);
+      raw.netVolts = final(volts);
+      raw.netAbout = final(about);
     }
   }
 

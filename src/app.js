@@ -31,7 +31,13 @@
     limit: 300,
     mode: 'd',
     ghost: false,
+    opacity: 0.45,
     links: true,
+    hidden: new Set(), // familles de composants masquées
+    marks: { tests: true, vias: false, names: true },
+    dev: false,
+    panel: '',
+    placing: false,
     flagged: new Map(),
     outlinePath: null,
   };
@@ -79,8 +85,9 @@
   // Mesure d'un net, avec la référence du fichier si rien n'a été saisi.
   function entryOf(net, mode) {
     const e = netData(net)[mode] || {};
-    return { m: e.m || '', r: e.r || (mode === 'd' ? net.diode : '') };
+    return { m: e.m || '', r: e.r || fileValue(net, mode) };
   }
+  const fileValue = (net, mode) => ({ d: net.diode, v: net.volt })[mode] || '';
 
   function edit(kind, name, change) {
     const box = state.data[kind];
@@ -136,6 +143,20 @@
 
   // ----------------------------------------------------------- ouverture
 
+  // Une carte livrée en plusieurs fichiers .asc s'ouvre d'un seul coup.
+  async function openFiles(list) {
+    const files = [...list];
+    const asc = files.filter((f) => /\.asc$/i.test(f.name));
+    if (asc.length < 2) return files[0] && openFile(files[0]);
+    const parts = await Promise.all(asc.map((f) => f.arrayBuffer().then((b) => new Uint8Array(b))));
+    const name = asc[0].name.replace(/[-_ .]*(format|pins|nails|parts|nets)?\.asc$/i, '') || 'Carte';
+    try {
+      openBytes(new TextEncoder().encode(SondeParsers.joinASC(parts)), name + '.asc');
+    } catch (e) {
+      dialog('Impossible d’ouvrir ces fichiers', h('p', {}, e.message), [{ label: 'Fermer', main: true }]);
+    }
+  }
+
   async function openFile(file) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (/\.json$/i.test(file.name)) return importMeasures(bytes);
@@ -150,8 +171,10 @@
 
   function openBytes(bytes, name, starter) {
     let board;
+    saveNow();
+    const stored = store.get('carte:' + SondeBoard.fingerprint(bytes));
     try {
-      board = SondeBoard.load(bytes, name, keys());
+      board = SondeBoard.load(bytes, name, keys(), stored && stored.layout);
     } catch (e) {
       if (e instanceof SondeParsers.KeyError) askKey(e.kind, e.wrong, () => openBytes(bytes, name));
       else if (e instanceof SondeParsers.BoardError) dialog('Impossible d’ouvrir ' + name, h('p', {}, e.message), [{ label: 'Fermer', main: true }]);
@@ -161,9 +184,13 @@
       }
       return;
     }
-    saveNow();
+    state.source = bytes;
+    state.data = stored || { app: 'sonde', version: 1, file: name, parts: {}, nets: Object.assign({}, starter) };
+    setBoard(board, name);
+  }
+
+  function setBoard(board, name) {
     state.board = board;
-    state.data = store.get('carte:' + board.id) || { app: 'sonde', version: 1, file: name, parts: {}, nets: Object.assign({}, starter) };
     state.outlinePath = new Path2D();
     for (const path of board.outline) {
       path.forEach(([x, y], i) => (i ? state.outlinePath.lineTo(x, y) : state.outlinePath.moveTo(x, y)));
@@ -172,6 +199,11 @@
     state.sel = { part: null, pin: null, net: null };
     state.back = [];
     state.hover = null;
+    state.report = null;
+    state.panel = '';
+    state.placing = false;
+    state.hidden = new Set();
+    $('display').hidden = true;
     state.view.side = 'T';
     state.view.rot = 0;
     reflag();
@@ -182,9 +214,20 @@
       + (board.diodes ? `, ${plural(board.diodes, 'net avec sa diode de référence', 'nets avec leur diode de référence')}` : '');
     $('sides').hidden = board.flat;
     $('ghost').hidden = board.flat;
+    const { bad } = report();
+    if (bad) notice('Ce fichier contient des anomalies graves. Le rapport de vérification les détaille.', true);
     resize();
     fit();
     refresh();
+  }
+
+  // Change la disposition des faces d'un .pcb, retenue pour cette carte.
+  function relayout(change) {
+    const { board, data, source } = state;
+    data.layout = Object.assign({}, data.layout, change);
+    const next = SondeBoard.load(source, board.fileName, keys(), data.layout);
+    setBoard(next, board.fileName);
+    saveNow();
   }
 
   function askKey(kind, wrong, then) {
@@ -221,6 +264,8 @@
   const ctx = canvas.getContext('2d');
   let width = 0;
   let height = 0;
+  let sharpX = 1;
+  let sharpY = 1;
   let dpr = 1;
 
   function resize() {
@@ -228,31 +273,17 @@
     width = box.width;
     height = box.height;
     dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
+    canvas.width = Math.max(1, Math.round(width * dpr));
+    canvas.height = Math.max(1, Math.round(height * dpr));
+    // Le rapport exact, arrondi compris : le dessin et les clics restent alignés.
+    sharpX = canvas.width / width || 1;
+    sharpY = canvas.height / height || 1;
     paint();
   }
 
-  // Coefficients carte -> écran. Le dessous est retourné autour de l'axe vertical.
-  function matrix() {
-    const { x, y, scale, rot, side } = state.view;
-    const m = side === 'B' ? -1 : 1;
-    const c = [1, 0, -1, 0][rot];
-    const s = [0, 1, 0, -1][rot];
-    const a = c * m * scale;
-    const b = s * m * scale;
-    const cc = s * scale;
-    const d = -c * scale;
-    return { a, b, c: cc, d, e: width / 2 - a * x - cc * y, f: height / 2 - b * x - d * y };
-  }
-  const toScreen = (m, x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
-  function toWorld(sx, sy) {
-    const m = matrix();
-    const det = m.a * m.d - m.b * m.c;
-    const dx = sx - m.e;
-    const dy = sy - m.f;
-    return [(m.d * dx - m.c * dy) / det, (m.a * dy - m.b * dx) / det];
-  }
+  const matrix = () => SondeGeo.matrix(state.view, width, height);
+  const { toScreen } = SondeGeo;
+  const toWorld = (sx, sy) => SondeGeo.toWorld(matrix(), sx, sy);
 
   function scaleFor(w, hh, pad) {
     const turned = state.view.rot % 2;
@@ -264,30 +295,43 @@
   }
 
   let flight = 0;
+  let aim = null; // vue visée pendant un déplacement animé
   function go(target) {
     cancelAnimationFrame(flight);
     const v = state.view;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) {
       Object.assign(v, target);
+      aim = null;
       paint();
       return;
     }
+    aim = target;
     const from = { x: v.x, y: v.y, scale: v.scale };
     const t0 = performance.now();
     const step = (now) => {
-      const t = Math.min(1, (now - t0) / 220);
+      const t = Math.min(1, Math.max(0, (now - t0) / 220));
       const k = 1 - Math.pow(1 - t, 3);
-      v.scale = from.scale * Math.pow(target.scale / from.scale, k);
-      v.x = from.x + (target.x - from.x) * k;
-      v.y = from.y + (target.y - from.y) * k;
+      if (t < 1) {
+        v.scale = from.scale * Math.pow(target.scale / from.scale, k);
+        v.x = from.x + (target.x - from.x) * k;
+        v.y = from.y + (target.y - from.y) * k;
+        flight = requestAnimationFrame(step);
+      } else {
+        Object.assign(v, target);
+        aim = null;
+      }
       draw();
-      if (t < 1) flight = requestAnimationFrame(step);
     };
     flight = requestAnimationFrame(step);
   }
+  function still() {
+    cancelAnimationFrame(flight);
+    aim = null;
+  }
+  const viewNow = () => Object.assign({}, state.view, aim);
 
   function zoomAt(sx, sy, factor) {
-    cancelAnimationFrame(flight);
+    still();
     const b = state.board.bounds;
     const full = scaleFor(b.x1 - b.x0, b.y1 - b.y0, 0);
     const [wx, wy] = toWorld(sx, sy);
@@ -319,7 +363,7 @@
     T: { mask: '#14443b', body: '#1c5549', edge: '#0b2a24' },
     B: { mask: '#1c3a58', body: '#274b6e', edge: '#102337' },
     silk: '#c8dcd4', pwr: '#f0cd74', sig: '#cf9f45', gnd: '#7fa297', nc: '#55796f', hole: '#0c1c18',
-    lead: '#ff4a3d', fault: '#ff9d2e', white: '#ffffff',
+    lead: '#ff4a3d', far: '#ffb9b2', link: '#ffe9e6', fault: '#ff9d2e', white: '#ffffff', note: '#8ec9ff', dev: '#7dffb0',
   };
   const FONT = '"DIN Alternate", "Bahnschrift", "Avenir Next Condensed", "Segoe UI", sans-serif';
   const TAU = Math.PI * 2;
@@ -335,16 +379,42 @@
   }
 
   const onSide = (thing) => state.board.flat || thing.side === 'O' || thing.side === state.view.side;
+  const shown = (part) => !state.hidden.has(SondeBoard.family(part));
+  const pinShown = (p) => (p.part ? shown(p.part) : state.marks.tests);
+
+  // Ajoute au tracé en cours la pastille telle que le fichier la décrit.
+  function padPath(p, grow) {
+    const pad = p.pad;
+    if (!pad) {
+      ctx.moveTo(p.x + p.r + grow, p.y);
+      ctx.arc(p.x, p.y, p.r + grow, 0, TAU);
+    } else if (!pad.round) {
+      const c = grow ? SondeGeo.corners({ x: p.x, y: p.y, pad: Object.assign({}, pad, { w: pad.w + grow * 2, h: pad.h + grow * 2 }) }) : p.corners || (p.corners = SondeGeo.corners(p));
+      ctx.moveTo(c[0][0], c[0][1]);
+      for (let i = 1; i < 4; i++) ctx.lineTo(c[i][0], c[i][1]);
+      ctx.closePath();
+    } else {
+      const c = p.capsule || (p.capsule = SondeGeo.capsule(p));
+      const a = Math.atan2(c.y2 - c.y1, c.x2 - c.x1);
+      const r = c.r + grow;
+      ctx.moveTo(c.x1 + r * Math.cos(a + Math.PI / 2), c.y1 + r * Math.sin(a + Math.PI / 2));
+      ctx.arc(c.x1, c.y1, r, a + Math.PI / 2, a + Math.PI * 1.5);
+      ctx.arc(c.x2, c.y2, r, a - Math.PI / 2, a + Math.PI / 2);
+      ctx.closePath();
+    }
+  }
+  const reach = (p) => (p.pad ? Math.max(p.pad.w, p.pad.h) / 2 : p.r);
 
   function draw() {
     const { board, view, sel } = state;
     if (!board || !width) return;
+    if ((window.devicePixelRatio || 1) !== dpr) return resize();
     const m = matrix();
     const px = 1 / view.scale;
     const ink = INK[view.side];
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(sharpX, 0, 0, sharpY, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    ctx.setTransform(dpr * m.a, dpr * m.b, dpr * m.c, dpr * m.d, dpr * m.e, dpr * m.f);
+    ctx.setTransform(sharpX * m.a, sharpY * m.b, sharpX * m.c, sharpY * m.d, sharpX * m.e, sharpY * m.f);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
@@ -353,66 +423,122 @@
     ctx.strokeStyle = ink.edge;
     ctx.lineWidth = Math.max(6, 1.5 * px);
     ctx.stroke(state.outlinePath);
+    if (board.outlineGuessed || board.outlineAdded.length) {
+      // Bords que le fichier ne donne pas : en pointillés, pour ne pas les faire passer pour vrais.
+      ctx.beginPath();
+      if (board.outlineGuessed) for (const [a, b, c, d] of board.outline) for (const [p, q] of [[a, b], [b, c], [c, d], [d, a]]) { ctx.moveTo(...p); ctx.lineTo(...q); }
+      else for (const [a, b] of board.outlineAdded) { ctx.moveTo(...a); ctx.lineTo(...b); }
+      ctx.strokeStyle = INK.silk;
+      ctx.lineWidth = 1.5 * px;
+      ctx.setLineDash([7 * px, 6 * px]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     // Seul ce qui est à l'écran est dessiné.
     const corners = [toWorld(0, 0), toWorld(width, height)];
-    const vx0 = Math.min(corners[0][0], corners[1][0]) - 60;
-    const vx1 = Math.max(corners[0][0], corners[1][0]) + 60;
-    const vy0 = Math.min(corners[0][1], corners[1][1]) - 60;
-    const vy1 = Math.max(corners[0][1], corners[1][1]) + 60;
-    const seen = (p) => p.x > vx0 && p.x < vx1 && p.y > vy0 && p.y < vy1;
-    const boxSeen = (b) => {
-      let l = true, r = true, d = true, u = true;
-      for (const [x, y] of b) {
-        l = l && x < vx0;
-        r = r && x > vx1;
-        d = d && y < vy0;
-        u = u && y > vy1;
+    const vx0 = Math.min(corners[0][0], corners[1][0]);
+    const vx1 = Math.max(corners[0][0], corners[1][0]);
+    const vy0 = Math.min(corners[0][1], corners[1][1]);
+    const vy1 = Math.max(corners[0][1], corners[1][1]);
+    const partsHere = board.partsIn(vx0, vy0, vx1, vy1).filter(shown);
+    const pinsHere = board.pinsIn(vx0, vy0, vx1, vy1).filter(pinShown);
+    const seen = (p) => p.x > vx0 - 60 && p.x < vx1 + 60 && p.y > vy0 - 60 && p.y < vy1 + 60;
+    const trace = (part) => {
+      for (const path of part.frame) {
+        path.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.closePath();
       }
-      return !(l || r || d || u);
     };
-    const trace = (box) => {
-      ctx.moveTo(box[0][0], box[0][1]);
-      for (let i = 1; i < 4; i++) ctx.lineTo(box[i][0], box[i][1]);
-      ctx.closePath();
-    };
-    const dot = (p, r) => {
-      if (r * view.scale < 1.6) ctx.rect(p.x - r, p.y - r, r * 2, r * 2);
-      else {
-        ctx.moveTo(p.x + r, p.y);
-        ctx.arc(p.x, p.y, r, 0, TAU);
-      }
+    const dot = (p) => {
+      const r = reach(p);
+      if (r * view.scale < 1.6) ctx.rect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+      else padPath(p, 0);
     };
 
     if (state.ghost && !board.flat) {
+      ctx.globalAlpha = state.opacity;
       ctx.beginPath();
-      for (const p of board.parts) if (!onSide(p) && boxSeen(p.box)) trace(p.box);
+      for (const p of partsHere) if (!onSide(p)) trace(p);
       ctx.strokeStyle = INK.silk;
-      ctx.globalAlpha = 0.28;
       ctx.lineWidth = px;
       ctx.setLineDash([5 * px, 4 * px]);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.beginPath();
+      for (const p of pinsHere) if (!onSide(p)) dot(p);
+      ctx.fillStyle = INK[view.side === 'T' ? 'B' : 'T'].body;
+      ctx.fill();
       ctx.globalAlpha = 1;
     }
 
-    const parts = board.parts.filter((p) => onSide(p) && boxSeen(p.box));
+    const parts = partsHere.filter(onSide);
     ctx.beginPath();
-    for (const p of parts) trace(p.box);
+    for (const p of parts) trace(p);
     ctx.fillStyle = ink.body;
     ctx.fill();
     ctx.strokeStyle = INK.silk;
     ctx.globalAlpha = 0.75;
     ctx.lineWidth = Math.min(3, 1.1 * px);
     ctx.stroke();
+    // De près, le vrai dessin du fichier (sérigraphie) remplace l'idée du simple cadre.
+    if (view.scale > 0.12) {
+      ctx.beginPath();
+      for (const p of parts) {
+        const b = p.body;
+        if (!b || p.real === null || b.length > 2400) continue;
+        for (let i = 0; i + 3 < b.length; i += 4) {
+          ctx.moveTo(b[i], b[i + 1]);
+          ctx.lineTo(b[i + 2], b[i + 3]);
+        }
+      }
+      ctx.globalAlpha = 0.5;
+      ctx.stroke();
+    }
     ctx.globalAlpha = 1;
 
-    const pins = board.pins.filter((p) => onSide(p) && seen(p));
+    const pins = pinsHere.filter(onSide);
     for (const kind of ['nc', 'gnd', 'sig', 'pwr']) {
       ctx.beginPath();
-      for (const p of pins) if (p.net.kind === kind) dot(p, p.r);
+      for (const p of pins) if (p.net.kind === kind) dot(p);
       ctx.fillStyle = INK[kind];
       ctx.fill();
+    }
+    const holes = () => {
+      // Une broche traversante se reconnaît à son trou. De près, le trou devient un
+      // cercle au bord : le numéro et le nom de la ligne restent lisibles.
+      ctx.beginPath();
+      const near = [];
+      for (const p of pins) {
+        const r = p.r * view.scale;
+        if (p.side !== 'O' || r < 4) continue;
+        if (r >= 8) near.push(p);
+        else {
+          ctx.moveTo(p.x + p.r * 0.5, p.y);
+          ctx.arc(p.x, p.y, p.r * 0.5, 0, TAU);
+        }
+      }
+      ctx.fillStyle = INK.hole;
+      ctx.fill();
+      ctx.beginPath();
+      for (const p of near) {
+        ctx.moveTo(p.x + p.r * 0.84, p.y);
+        ctx.arc(p.x, p.y, p.r * 0.84, 0, TAU);
+      }
+      ctx.strokeStyle = INK.hole;
+      ctx.lineWidth = 1.5 * px;
+      ctx.stroke();
+    };
+    holes();
+
+    if (state.marks.vias && view.scale > 0.08) {
+      ctx.beginPath();
+      for (const net of board.nets) if (net !== sel.net) viaRings(net, seen, px);
+      ctx.strokeStyle = INK.gnd;
+      ctx.globalAlpha = 0.7;
+      ctx.lineWidth = Math.max(2, px);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
     }
 
     if (state.flagged.size) {
@@ -420,104 +546,177 @@
       for (const net of state.flagged.keys()) {
         if (net === sel.net) continue;
         for (const p of net.pins) {
-          if (!onSide(p) || !seen(p)) continue;
-          const r = Math.max(p.r * 1.3, 4 * px);
+          if (!onSide(p) || !seen(p) || !pinShown(p)) continue;
+          const r = Math.max(reach(p) * 1.2, 4 * px);
           ctx.moveTo(p.x + r, p.y);
           ctx.arc(p.x, p.y, r, 0, TAU);
         }
       }
       ctx.strokeStyle = INK.fault;
-      ctx.lineWidth = Math.max(p1(px), 2 * px);
+      ctx.lineWidth = Math.max(Math.min(5, 3 * px), 2 * px);
       ctx.stroke();
     }
 
-    if (sel.net) drawNet(sel.net, sel.pin, { px, ink, seen, dot });
-    if (sel.part && onSide(sel.part)) {
+    if (sel.net) {
+      drawNet(sel.net, sel.pin, { px, ink, seen, trace });
+      holes();
+    }
+    if (sel.part && (onSide(sel.part) || state.ghost)) {
       ctx.beginPath();
-      trace(sel.part.box);
+      trace(sel.part);
       ctx.strokeStyle = INK.white;
-      ctx.lineWidth = 3 * px;
+      ctx.lineWidth = (onSide(sel.part) ? 3 : 1.5) * px;
+      if (!onSide(sel.part)) ctx.setLineDash([6 * px, 5 * px]);
       ctx.stroke();
+      ctx.setLineDash([]);
     }
     const hov = state.hover;
     if (hov) {
       ctx.beginPath();
-      if (hov.pin) {
-        const r = Math.max(hov.pin.r * 1.25, 4 * px);
-        ctx.arc(hov.pin.x, hov.pin.y, r, 0, TAU);
-      } else trace(hov.part.box);
+      if (hov.pin) padPath(hov.pin, 3 * px);
+      else trace(hov.part);
       ctx.strokeStyle = INK.white;
       ctx.lineWidth = 1.5 * px;
       ctx.stroke();
     }
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(sharpX, 0, 0, sharpY, 0, 0);
     drawLabels(m, parts, pins, ink);
+    drawNotes(m);
+    if (state.dev) drawDev(m, pins);
+    drawMap(vx0, vy0, vx1, vy1);
   }
-  const p1 = (px) => Math.min(5, 3 * px);
 
-  function drawNet(net, pin, { px, ink, seen, dot }) {
+  // Un via se voit sur une face s'il y débouche. Dessiné en anneau : ce n'est pas une broche.
+  const faceBit = () => (state.board.flat ? 3 : state.view.side === 'T' ? 1 : 2);
+  function viaRings(net, seen, px) {
+    const v = net.vias;
+    for (let i = 0; i < v.length; i += 3) {
+      if (!(v[i + 2] & faceBit()) || !seen({ x: v[i], y: v[i + 1] })) continue;
+      const r = Math.max(6, 2.4 * px);
+      ctx.moveTo(v[i] + r, v[i + 1]);
+      ctx.arc(v[i], v[i + 1], r, 0, TAU);
+    }
+  }
+
+  // Les pistes ne sont dessinées que si le fichier les contient. Sinon, les traits
+  // sont des liaisons logiques, en pointillés : ils disent « relié », pas « passe par là ».
+  const linksDrawn = (net) => state.links && !net.traces.length && net.kind !== 'nc' && net.kind !== 'gnd' && net.pins.length <= 400;
+
+  function drawNet(net, pin, { px, ink, seen, trace }) {
     // Le reste de la carte s'assombrit pour faire ressortir le net.
     ctx.fillStyle = ink.mask;
     ctx.globalAlpha = 0.55;
     ctx.fill(state.outlinePath, 'evenodd');
     ctx.globalAlpha = 1;
 
-    ctx.strokeStyle = INK.lead;
+    // Une broche non connectée n'est reliée à aucune autre : elle seule s'allume.
+    const lit = net.kind === 'nc' && pin ? [pin] : net.pins;
+    const far = state.board.flat ? [] : lit.filter((p) => !onSide(p));
+    const near = lit.filter(onSide);
+
     if (net.traces.length) {
       const t = net.traces;
+      const bit = faceBit();
+      const line = (test) => {
+        const widths = new Map();
+        for (let i = 0; i < t.length; i += 6) {
+          if (!test(t[i + 4])) continue;
+          const w = Math.max(t[i + 5] || 5, 1.5 * px);
+          if (!widths.has(w)) widths.set(w, []);
+          widths.get(w).push(i);
+        }
+        for (const [w, list] of widths) {
+          ctx.beginPath();
+          for (const i of list) {
+            ctx.moveTo(t[i], t[i + 1]);
+            ctx.lineTo(t[i + 2], t[i + 3]);
+          }
+          ctx.lineWidth = w;
+          ctx.stroke();
+        }
+      };
+      // Sous la surface : fin et en pointillés.
+      ctx.strokeStyle = INK.far;
+      ctx.globalAlpha = 0.55;
       ctx.beginPath();
-      for (let i = 0; i < t.length; i += 4) {
+      for (let i = 0; i < t.length; i += 6) {
+        if (t[i + 4] & bit) continue;
         ctx.moveTo(t[i], t[i + 1]);
         ctx.lineTo(t[i + 2], t[i + 3]);
       }
-      ctx.globalAlpha = 0.6;
-      ctx.lineWidth = Math.max(4, 1.5 * px);
+      ctx.lineWidth = 1.2 * px;
+      ctx.setLineDash([4 * px, 4 * px]);
       ctx.stroke();
-      ctx.beginPath();
-      for (let i = 0; i < net.vias.length; i += 2) dot({ x: net.vias[i], y: net.vias[i + 1] }, Math.max(6, 2 * px));
-      ctx.fillStyle = INK.lead;
-      ctx.fill();
+      ctx.setLineDash([]);
+      // En surface : à sa vraie largeur.
+      ctx.strokeStyle = INK.lead;
+      ctx.globalAlpha = 0.75;
+      line((l) => l & bit);
       ctx.globalAlpha = 1;
-    } else if (state.links && net.kind !== 'nc' && net.kind !== 'gnd' && net.pins.length <= 400) {
-      const hub = pin || net.pins[0];
       ctx.beginPath();
-      for (const p of net.pins) {
+      viaRings(net, seen, px);
+      ctx.strokeStyle = INK.lead;
+      ctx.lineWidth = Math.max(3, 1.6 * px);
+      ctx.stroke();
+    } else if (linksDrawn(net)) {
+      const ends = state.ghost ? lit : near;
+      const hub = pin && ends.includes(pin) ? pin : ends[0];
+      ctx.beginPath();
+      for (const p of ends) {
         if (p === hub) continue;
         ctx.moveTo(hub.x, hub.y);
         ctx.lineTo(p.x, p.y);
       }
-      ctx.globalAlpha = 0.5;
-      ctx.lineWidth = 1.2 * px;
+      ctx.strokeStyle = INK.link;
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = px;
+      ctx.setLineDash([2 * px, 5 * px]);
       ctx.stroke();
+      ctx.setLineDash([]);
       ctx.globalAlpha = 1;
     }
 
-    const size = (p) => Math.max(p.r * 1.15, 3.2 * px);
-    const far = net.pins.filter((p) => !onSide(p) && seen(p));
-    ctx.beginPath();
-    for (const p of far) {
-      ctx.moveTo(p.x + size(p), p.y);
-      ctx.arc(p.x, p.y, size(p), 0, TAU);
+    // Les broches de l'autre face n'apparaissent que si l'autre face est affichée, et
+    // toujours avec leur composant : jamais un repère posé sur du vide.
+    if (state.ghost && far.length) {
+      ctx.beginPath();
+      for (const part of new Set(far.map((p) => p.part))) if (part) trace(part);
+      ctx.strokeStyle = INK.far;
+      ctx.lineWidth = 1.2 * px;
+      ctx.setLineDash([5 * px, 4 * px]);
+      ctx.stroke();
+      ctx.beginPath();
+      for (const p of far) if (seen(p)) padPath(p, reach(p) * state.view.scale < 3 ? 3 * px - reach(p) : 0);
+      ctx.setLineDash([2.5 * px, 2.5 * px]);
+      ctx.lineWidth = 1.5 * px;
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
-    ctx.globalAlpha = 0.8;
-    ctx.lineWidth = 1.5 * px;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
 
     ctx.beginPath();
-    for (const p of net.pins) if (onSide(p) && seen(p)) dot(p, size(p));
+    const small = (p) => reach(p) * state.view.scale < 3.2;
+    for (const p of near) {
+      if (!seen(p)) continue;
+      if (small(p)) {
+        ctx.moveTo(p.x + 3.2 * px, p.y);
+        ctx.arc(p.x, p.y, 3.2 * px, 0, TAU);
+      } else padPath(p, 0);
+    }
     ctx.fillStyle = INK.lead;
     ctx.fill();
     ctx.strokeStyle = INK.white;
     ctx.lineWidth = net.pins.length > 300 ? 0.6 * px : 1.2 * px;
     ctx.stroke();
 
-    if (pin) {
+    if (pin && (onSide(pin) || state.ghost)) {
       ctx.beginPath();
-      ctx.arc(pin.x, pin.y, size(pin) + 5 * px, 0, TAU);
+      const r = Math.max(pin.pad ? Math.hypot(pin.pad.w, pin.pad.h) / 2 : pin.r, 3.2 * px) + 5 * px;
+      ctx.arc(pin.x + (pin.pad ? pin.pad.dx : 0), pin.y + (pin.pad ? pin.pad.dy : 0), r, 0, TAU);
       ctx.lineWidth = 2.5 * px;
+      if (!onSide(pin)) ctx.setLineDash([5 * px, 4 * px]);
       ctx.stroke();
+      ctx.setLineDash([]);
     }
   }
 
@@ -533,14 +732,20 @@
       for (const p of pins) {
         const r = p.r * view.scale;
         if (r < 8 || ++n > 2500) continue;
-        const [x, y] = toScreen(m, p.x, p.y);
+        const [x, y] = toScreen(m, p.x + (p.pad ? p.pad.dx : 0), p.y + (p.pad ? p.pad.dy : 0));
+        // Place disponible en largeur, selon le sens de la pastille à l'écran.
+        let half = r;
+        if (p.pad) {
+          const c = Math.cos(p.pad.rot + (view.rot * Math.PI) / 2);
+          half = (Math.abs(c) > 0.99 ? p.pad.w : Math.abs(c) < 0.14 ? p.pad.h : p.r * 2) * 0.5 * view.scale;
+        }
         const hot = p.net === sel.net;
         ctx.fillStyle = hot ? '#fff' : p.net.kind === 'nc' ? '#d5e4de' : '#14201d';
         const num = p.num || (p.test ? '' : '#' + p.order);
         const two = r > 15 && p.net.kind !== 'nc';
         const line = (text, dy, max) => {
           if (!text) return;
-          const size = Math.min(max, (r * 1.75) / (text.length * 0.56));
+          const size = Math.min(max, 26, (half * 1.75) / (text.length * 0.56));
           if (size < 5) return;
           ctx.font = `600 ${size}px ${FONT}`;
           ctx.fillText(text, x, y + dy);
@@ -550,8 +755,8 @@
       }
     }
 
-    for (const part of parts) {
-      const c = part.box.map(([x, y]) => toScreen(m, x, y));
+    if (state.marks.names) for (const part of parts) {
+      const c = part.label.map(([x, y]) => toScreen(m, x, y));
       const w = Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]);
       const hh = Math.hypot(c[2][0] - c[1][0], c[2][1] - c[1][1]);
       const long = Math.max(w, hh);
@@ -565,9 +770,32 @@
       if (short > part.name.length * size * 0.6) angle = 0;
       if (angle > Math.PI / 2 + 0.01) angle -= Math.PI;
       if (angle <= -Math.PI / 2 + 0.01) angle += Math.PI;
-      // De près, les broches portent leurs propres textes : le nom s'efface.
+      ctx.globalAlpha = sel.net && part !== sel.part && !part.pins.some((p) => p.net === sel.net) ? 0.4 : 1;
+      // De près, les broches portent leurs propres textes : si le nom les recouvre, il passe
+      // au-dessus du composant, sans sortir de l'écran.
       const pinPx = part.pins[0].r * view.scale;
-      ctx.globalAlpha = part.pins.length > 2 && pinPx > 8 ? 0.35 : sel.net && part !== sel.part && !part.pins.some((p) => p.net === sel.net) ? 0.4 : 1;
+      if (pinPx > 8) {
+        const half = Math.max(size, part.name.length * size * 0.3);
+        const covers = part.pins.some((p) => {
+          const [px_, py_] = toScreen(m, p.x, p.y);
+          return Math.abs(px_ - x) < half + pinPx && Math.abs(py_ - y) < size * 0.6 + pinPx;
+        });
+        if (covers) {
+          const left = Math.max(4, Math.min(...c.map((q) => q[0])));
+          const right = Math.min(width - 4, Math.max(...c.map((q) => q[0])));
+          const top = Math.max(12, Math.min(...c.map((q) => q[1])) - 10);
+          if (right - left < 10 || Math.max(...c.map((q) => q[1])) < 12) continue;
+          ctx.font = `600 14px ${FONT}`;
+          const full = [part.name, valueOf(part)].filter(Boolean).join('  ');
+          const text = ctx.measureText(full).width <= Math.max(right - left, 50) ? full : part.name;
+          ctx.strokeStyle = ink.edge;
+          ctx.fillStyle = '#f4faf7';
+          ctx.lineWidth = 4;
+          ctx.strokeText(text, (left + right) / 2, top);
+          ctx.fillText(text, (left + right) / 2, top);
+          continue;
+        }
+      }
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(angle);
@@ -594,38 +822,146 @@
     ctx.globalAlpha = 1;
   }
 
-  // -------------------------------------------------------------- pointeur
-
-  function inside(box, x, y) {
-    let sign = 0;
-    for (let i = 0; i < 4; i++) {
-      const a = box[i];
-      const b = box[(i + 1) % 4];
-      const c = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
-      if (c && sign && Math.sign(c) !== sign) return false;
-      if (c) sign = Math.sign(c);
+  // Notes posées sur la carte par l'utilisateur.
+  const layoutKey = () => JSON.stringify([state.board.flat, state.board.swapped, state.board.turned]);
+  const notesHereAll = () => (state.data.spots || []).filter((n) => n.layout === layoutKey());
+  const notesHere = () => notesHereAll().filter((n) => state.board.flat || n.side === state.view.side);
+  function drawNotes(m) {
+    for (const n of notesHere()) {
+      const [x, y] = toScreen(m, n.x, n.y);
+      if (x < -200 || y < -40 || x > width + 40 || y > height + 40) continue;
+      ctx.font = `600 13px ${FONT}`;
+      const text = n.text.length > 40 ? n.text.slice(0, 39) + '…' : n.text;
+      const w = ctx.measureText(text).width;
+      ctx.beginPath();
+      ctx.arc(x, y, 4.5, 0, TAU);
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + 12, y - 12);
+      ctx.fillStyle = INK.note;
+      ctx.fill();
+      ctx.strokeStyle = INK.note;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillRect(x + 12, y - 32, w + 14, 21);
+      ctx.fillStyle = '#0d1f30';
+      ctx.textAlign = 'left';
+      ctx.fillText(text, x + 19, y - 21);
+      ctx.textAlign = 'center';
     }
-    return true;
   }
-  const area = (b) => Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1]) * Math.hypot(b[2][0] - b[1][0], b[2][1] - b[1][1]);
+
+  // Mode développeur : une croix sur chaque coordonnée exacte, et la position du curseur.
+  let cursor = null;
+  function drawDev(m, pins) {
+    ctx.beginPath();
+    if (state.view.scale > 0.15) {
+      for (const p of pins) {
+        const [x, y] = toScreen(m, p.x, p.y);
+        ctx.moveTo(x - 4, y);
+        ctx.lineTo(x + 4, y);
+        ctx.moveTo(x, y - 4);
+        ctx.lineTo(x, y + 4);
+      }
+    }
+    ctx.strokeStyle = INK.dev;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    const box = $('dev');
+    if (!cursor) {
+      box.textContent = 'Passe la souris sur la carte.';
+      return;
+    }
+    const [wx, wy] = toWorld(...cursor);
+    const back = toScreen(m, wx, wy);
+    const f = (v) => v.toFixed(2);
+    const lines = [
+      `écran  ${f(cursor[0])}, ${f(cursor[1])} px`,
+      `carte  ${f(wx)}, ${f(wy)} mils`,
+      `aller-retour  ${Math.hypot(back[0] - cursor[0], back[1] - cursor[1]).toExponential(1)} px`,
+      `face ${state.view.side}, rotation ${state.view.rot * 90}°, ${f(state.view.scale)} px par mil, écran ×${dpr}`,
+    ];
+    if (state.hover && state.hover.pin) lines.push(`broche n° ${state.hover.pin.id}, à ${f(SondeGeo.distance(state.hover.pin, wx, wy))} mil de son bord`);
+    box.textContent = lines.join('\n');
+  }
+
+  // --------------------------------------------------------------- mini-carte
+
+  const map = $('map');
+  let thumb = { key: '', image: null };
+  const mapView = () => {
+    const b = state.board.bounds;
+    const turned = state.view.rot % 2;
+    const w = b.x1 - b.x0;
+    const hh = b.y1 - b.y0;
+    return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, rot: state.view.rot, side: state.view.side, scale: Math.min(172 / (turned ? hh : w), 122 / (turned ? w : hh)) };
+  };
+  function drawMap(x0, y0, x1, y1) {
+    const b = state.board.bounds;
+    const whole = x0 <= b.x0 && x1 >= b.x1 && y0 <= b.y0 && y1 >= b.y1;
+    map.hidden = whole;
+    if (whole) return;
+    const v = mapView();
+    const m = SondeGeo.matrix(v, 180, 130);
+    const c = map.getContext('2d');
+    const key = [state.board.id, layoutKey(), v.rot, v.side, dpr].join();
+    if (thumb.key !== key) {
+      const image = document.createElement('canvas');
+      image.width = map.width = 180 * dpr;
+      image.height = map.height = 130 * dpr;
+      const t = image.getContext('2d');
+      t.setTransform(dpr * m.a, dpr * m.b, dpr * m.c, dpr * m.d, dpr * m.e, dpr * m.f);
+      t.fillStyle = INK[v.side].mask;
+      t.fill(state.outlinePath, 'evenodd');
+      t.beginPath();
+      for (const p of state.board.parts) {
+        if (!onSide(p)) continue;
+        for (const path of p.frame) {
+          path.forEach(([x, y], i) => (i ? t.lineTo(x, y) : t.moveTo(x, y)));
+          t.closePath();
+        }
+      }
+      t.fillStyle = INK.silk;
+      t.globalAlpha = 0.45;
+      t.fill();
+      thumb = { key, image };
+    }
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, map.width, map.height);
+    c.drawImage(thumb.image, 0, 0);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const [ax, ay] = toScreen(m, x0, y0);
+    const [bx, by] = toScreen(m, x1, y1);
+    c.strokeStyle = INK.white;
+    c.lineWidth = 1.5;
+    c.strokeRect(Math.max(1, Math.min(ax, bx)), Math.max(1, Math.min(ay, by)), Math.min(178, Math.abs(bx - ax)), Math.min(128, Math.abs(by - ay)));
+    const { sel } = state;
+    const at = sel.pin || (sel.part && { x: (sel.part.extent[0] + sel.part.extent[2]) / 2, y: (sel.part.extent[1] + sel.part.extent[3]) / 2, side: sel.part.side });
+    if (at && onSide(at)) {
+      const [x, y] = toScreen(m, at.x, at.y);
+      c.beginPath();
+      c.arc(x, y, 3.5, 0, TAU);
+      c.fillStyle = INK.lead;
+      c.fill();
+      c.stroke();
+    }
+  }
+  const mapGo = (e) => {
+    if (e.type === 'pointermove' && !e.buttons) return;
+    const b = map.getBoundingClientRect();
+    const [x, y] = SondeGeo.toWorld(SondeGeo.matrix(mapView(), 180, 130), ((e.clientX - b.left) * 180) / b.width, ((e.clientY - b.top) * 130) / b.height);
+    still();
+    state.view.x = x;
+    state.view.y = y;
+    paint();
+  };
+  map.addEventListener('pointerdown', (e) => { map.setPointerCapture(e.pointerId); mapGo(e); });
+  map.addEventListener('pointermove', mapGo);
+
+  // -------------------------------------------------------------- pointeur
 
   function hit(sx, sy, slack) {
     const [x, y] = toWorld(sx, sy);
-    const extra = slack / state.view.scale;
-    let pin = null;
-    let best = Infinity;
-    for (const p of state.board.pins) {
-      if (!onSide(p)) continue;
-      const d = Math.hypot(p.x - x, p.y - y);
-      if (d < p.r * 1.15 + extra && d < best) {
-        best = d;
-        pin = p;
-      }
-    }
-    if (pin) return { pin, part: pin.part };
-    let part = null;
-    for (const p of state.board.parts) if (onSide(p) && inside(p.box, x, y) && (!part || area(p.box) < area(part.box))) part = p;
-    return part ? { pin: null, part } : null;
+    return SondeGeo.hit(state.board, state.view.side, x, y, 1 / state.view.scale, slack, (t) => (t.pins ? shown(t) : pinShown(t)));
   }
 
   const fingers = new Map();
@@ -647,6 +983,8 @@
   canvas.addEventListener('pointermove', (e) => {
     if (!state.board) return;
     const now = at(e);
+    cursor = now;
+    if (state.dev) paint();
     const old = fingers.get(e.pointerId);
     if (!old) {
       hoverAt(now);
@@ -663,7 +1001,7 @@
     }
     moved += Math.hypot(now[0] - old[0], now[1] - old[1]);
     if (moved < 4) return;
-    cancelAnimationFrame(flight);
+    still();
     canvas.classList.add('dragging');
     const [ax, ay] = toWorld(...old);
     const [bx, by] = toWorld(...now);
@@ -676,6 +1014,7 @@
     pinch = 0;
     canvas.classList.remove('dragging');
     if (!was || e.type !== 'pointerup' || moved >= 4 || fingers.size) return;
+    if (state.placing) return placeNote(...at(e));
     const found = hit(...at(e), e.pointerType === 'touch' ? 12 : 3);
     if (found) select({ pin: found.pin, part: found.part, net: found.pin ? found.pin.net : null }, true);
     else select({}, true);
@@ -684,6 +1023,7 @@
   canvas.addEventListener('pointercancel', lift);
   canvas.addEventListener('pointerleave', () => {
     hideTip();
+    cursor = null;
     if (state.hover) {
       state.hover = null;
       paint();
@@ -697,6 +1037,8 @@
     zoomAt(...at(e), Math.exp(-step * (e.ctrlKey ? 0.012 : 0.0035)));
     hideTip();
   }, { passive: false });
+
+  const pinTitle = (pin) => (pin.part ? `${pin.part.name}, broche ${pin.num || '#' + pin.order}` : pin.orphan ? 'Broche sans composant' : 'Point de test' + (pin.name || pin.num ? ' ' + (pin.name || pin.num) : ''));
 
   function hideTip() {
     $('tip').hidden = true;
@@ -715,7 +1057,7 @@
     const { pin, part } = found;
     const lines = [];
     if (pin) {
-      lines.push(h('b', {}, part ? `${part.name}, broche ${pin.num || pin.order}` : 'Point de test'), h('div', {}, pin.net.name));
+      lines.push(h('b', {}, pinTitle(pin)), h('div', {}, pin.net.name));
       const d = pin.diode || pin.net.diode;
       const mine = netData(pin.net).d;
       if (d) lines.push(h('div', {}, 'Diode de référence : ' + d));
@@ -728,25 +1070,51 @@
     tip.style.top = (y + 18 + bh > height ? y - bh - 10 : y + 18) + 'px';
   }
 
+  // Une note libre : on clique sur « Poser une note », puis à l'endroit voulu.
+  function placeNote(sx, sy) {
+    state.placing = false;
+    document.body.classList.remove('placing');
+    const [x, y] = toWorld(sx, sy);
+    const input = h('input', { maxLength: 200, autocomplete: 'off' });
+    dialog('Note à cet endroit', h('label', { class: 'field' }, 'Texte', input), [
+      { label: 'Annuler' },
+      {
+        label: 'Poser la note', main: true,
+        run: () => {
+          const text = input.value.trim();
+          if (!text) return false;
+          (state.data.spots = state.data.spots || []).push({ x, y, side: state.view.side, text, layout: layoutKey() });
+          save();
+          refresh();
+          return true;
+        },
+      },
+    ]);
+    input.focus();
+  }
+
   // ------------------------------------------------------------- sélection
 
   function select(next, keepView) {
     const sel = { part: next.part || null, pin: next.pin || null, net: next.net || null };
     const old = state.sel;
     if (sel.part === old.part && sel.pin === old.pin && sel.net === old.net) return;
-    if (old.part || old.net) state.back.push(old);
-    if (state.back.length > 60) state.back.shift();
+    // On retient aussi l'endroit : « Retour » ramène la vue, pas seulement la sélection.
+    state.back.push({ sel: old, view: viewNow() });
+    if (state.back.length > 100) state.back.shift();
     apply(sel, keepView);
   }
   function apply(sel, keepView) {
     state.sel = sel;
+    state.panel = '';
     document.body.classList.remove('searching');
     if (!keepView) {
       if (sel.pin) show([[sel.pin.x, sel.pin.y], ...(sel.part ? sel.part.box : [])], sel.pin.side, 0.45);
       else if (sel.part) show(sel.part.box, sel.part.side, 0.4);
       else if (sel.net) {
-        const here = sel.net.pins.some(onSide);
-        show(sel.net.pins.map((p) => [p.x, p.y]), here ? null : sel.net.pins[0].side, 0.9);
+        const here = sel.net.pins.filter(onSide);
+        const target = here.length ? here : sel.net.pins;
+        show(target.map((p) => [p.x, p.y]), here.length ? null : target[0].side, 0.9);
       }
     }
     refresh();
@@ -756,16 +1124,53 @@
   const toPin = (pin) => select({ pin, part: pin.part, net: pin.net });
   function goBack() {
     const last = state.back.pop();
-    if (last) apply(last);
+    if (!last) return;
+    const { side, rot, x, y, scale } = last.view;
+    if (!state.board.flat) state.view.side = side;
+    state.view.rot = rot;
+    apply(last.sel, true);
+    go({ x, y, scale });
   }
 
   function refresh() {
     for (const b of $('sides').children) b.setAttribute('aria-pressed', String(b.dataset.side === state.view.side));
     $('ghost').setAttribute('aria-pressed', String(state.ghost));
     $('links').setAttribute('aria-pressed', String(state.links));
+    $('dev').hidden = !state.dev;
+    renderLegend();
     renderList();
     renderInspector();
     paint();
+  }
+
+  // Légende de ce qui est allumé : chaque signe dessiné a son explication.
+  function renderLegend() {
+    const box = $('legend');
+    const { net, pin } = state.sel;
+    box.hidden = !net;
+    if (!net) return;
+    const key = (cls, ...text) => h('span', { class: 'key' }, h('i', { class: cls }), ...text);
+    const flat = state.board.flat;
+    const lit = net.kind === 'nc' && pin ? [pin] : net.pins;
+    const near = lit.filter(onSide).length;
+    const far = lit.length - near;
+    const items = [];
+    if (net.kind === 'nc') items.push(h('span', { class: 'key' }, pin ? 'Le fichier ne relie cette broche à rien.' : 'Ces broches ne sont pas reliées entre elles.'));
+    items.push(key('near', plural(near, 'broche', 'broches') + (flat ? '' : ' sur cette face')));
+    if (far) {
+      items.push(key(state.ghost ? 'far' : '', `${far.toLocaleString('fr')} sur l’autre face`),
+        h('button', { type: 'button', onclick: () => { state.ghost = !state.ghost; refresh(); } }, state.ghost ? 'Masquer' : 'Montrer'),
+        h('button', { type: 'button', onclick: () => flip() }, 'Retourner'));
+    }
+    if (net.traces.length) {
+      const surface = flat || net.traces.some((l, i) => i % 6 === 4 && l & faceBit());
+      const under = !flat && net.traces.some((l, i) => i % 6 === 4 && !(l & faceBit()));
+      if (surface) items.push(key('copper', 'piste en surface'));
+      if (under) items.push(key('under', 'piste en dessous'));
+      if (net.vias.length) items.push(key('via', 'via'));
+    } else if (linksDrawn(net)) items.push(key('link', 'reliées entre elles, tracé réel absent du fichier'));
+    else if (net.kind !== 'nc' && state.links) items.push(h('span', { class: 'key' }, 'Trop de broches pour dessiner les liaisons.'));
+    box.replaceChildren(...items);
   }
 
   // ---------------------------------------------------------------- listes
@@ -781,6 +1186,7 @@
     const rank = (x) => {
       const name = x.name.toLowerCase();
       if (name === q) return 0;
+      if (name.split('/').includes(q)) return 0.5; // une ligne à deux noms : « PP_VDD_MAIN/VDD_MAIN_SNS »
       if (name.startsWith(q)) return 1;
       if (name.includes(q)) return 2;
       return tab === 'parts' && ((valueOf(x) || '') + ' ' + x.desc).toLowerCase().includes(q) ? 3 : 9;
@@ -860,14 +1266,118 @@
   function renderInspector() {
     const box = $('inspector');
     const { part, pin, net } = state.sel;
-    const top = h('div', { class: 'top-row' },
-      h('button', { type: 'button', disabled: !state.back.length, title: 'Sélection précédente (Retour arrière)', onclick: goBack }, 'Retour'),
-      net && part && h('button', { type: 'button', onclick: () => toPart(part) }, 'Voir ' + part.name));
-    box.replaceChildren();
+    const back = h('button', { type: 'button', disabled: !state.back.length, title: 'Sélection et vue précédentes (Retour arrière)', onclick: goBack }, 'Retour');
+    const top = h('div', { class: 'top-row' }, back,
+      net && part && h('button', { type: 'button', onclick: () => toPart(part) }, 'Voir ' + part.name),
+      net ? star('net', net.name) : part && star('part', part.name));
+    const views = state.panel === 'check' ? checkView()
+      : net ? [top, ...netView(net, pin)]
+        : part ? [top, ...partView(part)]
+          : [state.back.length > 0 && h('div', { class: 'top-row' }, back), ...summary()];
+    if (state.dev && (part || pin) && !state.panel) views.push(...devView(part, pin));
+    box.replaceChildren(...views.filter(Boolean));
     box.scrollTop = 0;
-    if (net) box.append(top, ...netView(net, pin));
-    else if (part) box.append(top, ...partView(part));
-    else box.append(...summary());
+  }
+
+  // Favoris : enregistrés avec la carte, retrouvés dans la vue d'ensemble.
+  function star(kind, name) {
+    const list = state.data.stars || [];
+    const at = list.findIndex((s) => s.kind === kind && s.name === name);
+    return h('button', {
+      type: 'button', 'aria-pressed': String(at >= 0),
+      onclick: () => {
+        state.data.stars = at >= 0 ? list.filter((_, i) => i !== at) : list.concat({ kind, name });
+        save();
+        renderInspector();
+      },
+    }, 'Favori');
+  }
+
+  // ----------------------------------------------- vérification du fichier
+
+  const report = () => state.report || (state.report = SondeCheck.run(state.board));
+  const verdictOf = (r) => (r.bad ? [`${plural(r.bad, 'anomalie grave', 'anomalies graves')}${r.warn ? ` et ${plural(r.warn, 'point à regarder', 'points à regarder')}` : ''}.`, 'bad']
+    : r.warn ? [`${plural(r.warn, 'point', 'points')} à regarder, rien de grave.`, 'warn'] : ['Aucune anomalie.', 'ok']);
+
+  function checkView() {
+    const r = report();
+    const [text, cls] = verdictOf(r);
+    const go_ = (i) => (i.pin ? () => toPin(i.pin) : i.net ? () => toNet(i.net) : i.part ? () => toPart(i.part) : null);
+    const block = (c) => {
+      const rows = c.items.map((i) => h('li', {}, go_(i) ? link(i.text, go_(i)) : i.text));
+      return h('details', { class: 'finding', open: c.level === 'bad' },
+        h('summary', {}, h('b', {}, c.title), h('span', { class: 'count' }, c.n.toLocaleString('fr'))),
+        c.why && h('p', { class: 'quiet' }, c.why),
+        rows.length > 0 && h('ul', { class: 'plain' }, rows),
+        c.items.length > 0 && c.n > c.items.length && h('p', { class: 'quiet' }, `… et ${(c.n - c.items.length).toLocaleString('fr')} autres.`));
+    };
+    const group = (level, title) => {
+      const list = r.checks.filter((c) => c.level === level);
+      return list.length ? [h('h3', {}, title), ...list.map(block)] : [];
+    };
+    return [
+      h('div', { class: 'top-row' },
+        h('button', { type: 'button', onclick: () => { state.panel = ''; refresh(); } }, 'Fermer'),
+        h('button', { type: 'button', onclick: () => download(baseName() + ' - vérification.txt', '\ufeff' + SondeCheck.text(state.board, r), 'text/plain') }, 'Exporter le rapport')),
+      h('h2', {}, 'Vérification'),
+      h('p', { class: 'verdict ' + cls }, text),
+      ...group('bad', 'Grave'), ...group('warn', 'À regarder'), ...group('info', 'À savoir'),
+      h('h3', {}, 'Contrôles sans anomalie'),
+      h('ul', { class: 'plain quiet' }, r.checks.filter((c) => c.level === 'ok').map((c) => h('li', {}, c.title))),
+      r.cannot.length > 0 && h('h3', {}, 'Impossible à vérifier avec ce fichier'),
+      r.cannot.length > 0 && h('ul', { class: 'plain quiet' }, r.cannot.map((c) => h('li', {}, c))),
+    ];
+  }
+
+  // Mode développeur : ce que Sonde a lu, et ce qu'elle en a fait.
+  function devView(part, pin) {
+    const { board } = state;
+    const f = (v) => (Number.isFinite(v) ? String(Math.round(v * 1000) / 1000) : '–');
+    const rows = [];
+    const row = (k, v) => rows.push(h('tr', {}, h('td', { class: 'quiet' }, k), h('td', {}, v)));
+    if (pin) {
+      const raw = (v) => f(v / board.unit);
+      row('Identifiant', 'broche n° ' + pin.id);
+      row('Dans le fichier', `${raw(pin.sx)}, ${raw(pin.sy)}` + (board.unit !== 1 ? ` (1 unité = ${f(board.unit)} mils)` : ' mils'));
+      row('Sur la carte', `${f(pin.x)}, ${f(pin.y)} mils`);
+      const m = matrix();
+      const [sx, sy] = toScreen(m, pin.x, pin.y);
+      const [wx, wy] = SondeGeo.toWorld(m, sx, sy);
+      row('À l’écran', `${f(sx)}, ${f(sy)} px`);
+      row('Erreur aller-retour', Math.hypot(wx - pin.x, wy - pin.y).toExponential(1) + ' mil');
+      row('Face', { T: 'dessus', B: 'dessous', O: 'traversante' }[pin.side]);
+      row('Pastille', pin.pad ? `${pin.pad.round ? 'ronde' : 'rectangulaire'}, ${f(pin.pad.w)} × ${f(pin.pad.h)} mils, ${f((pin.pad.rot * 180) / Math.PI)}°` : `rayon ${f(pin.r)} mils, ${pin.guessed ? 'estimé' : 'lu dans le fichier'}`);
+      row('Ligne', `${pin.net.name} (${pin.net.kind}), ${pin.net.pins.length} broches, ${pin.net.traces.length / 6} segments, ${pin.net.vias.length / 3} vias`);
+    }
+    if (part) {
+      row('Composant', `${part.name}, face ${part.side}, ${part.mount === 'th' ? 'traversant' : 'posé en surface'}`);
+      row('Cadre', (part.real ? 'dessin du fichier' : 'estimé') + ' : ' + part.box.map((c) => c.map((v) => Math.round(v)).join(', ')).join(' ; '));
+      row('Empreinte', part.pkg || '–');
+    }
+    return [h('h3', {}, 'Données brutes'), h('table', { class: 'rows' }, h('tbody', {}, rows))];
+  }
+
+  // Réglages d'affichage, dans la barre du haut.
+  function displayMenu() {
+    const box = $('display');
+    if (!box.hidden) {
+      box.hidden = true;
+      return;
+    }
+    const count = new Map();
+    for (const p of state.board.parts) count.set(SondeBoard.family(p), (count.get(SondeBoard.family(p)) || 0) + 1);
+    const check = (label, on, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => { set(e.target.checked); state.hover = null; paint(); } }), label);
+    box.replaceChildren(...[
+      h('h3', {}, 'Composants'),
+      ...Object.entries(SondeBoard.FAMILIES).filter(([k]) => count.get(k)).map(([k, [label]]) => check(`${label} (${count.get(k).toLocaleString('fr')})`, !state.hidden.has(k), (on) => { state.hidden[on ? 'delete' : 'add'](k); })),
+      h('h3', {}, 'Repères'),
+      check('Noms des composants', state.marks.names, (on) => { state.marks.names = on; }),
+      state.board.pins.some((p) => !p.part) && check('Points de test', state.marks.tests, (on) => { state.marks.tests = on; }),
+      state.board.nets.some((n) => n.vias.length) && check('Vias', state.marks.vias, (on) => { state.marks.vias = on; }),
+      !state.board.flat && h('h3', {}, 'Autre face'),
+      !state.board.flat && h('label', { class: 'field' }, 'Transparence', h('input', { type: 'range', min: 10, max: 100, value: Math.round(state.opacity * 100), oninput: (e) => { state.opacity = e.target.value / 100; state.ghost = true; $('ghost').setAttribute('aria-pressed', 'true'); renderLegend(); paint(); } })),
+    ].filter(Boolean));
+    box.hidden = false;
   }
 
   function summary() {
@@ -877,16 +1387,45 @@
     const mm = (v) => v.toFixed(0) + ' mm';
     return [
       h('h2', {}, 'Vue d’ensemble'),
-      h('p', {}, b.flat ? 'Les deux faces sont côte à côte, comme dans le fichier.' : `Carte d’environ ${mm(w)} sur ${mm(t)}.`),
-      b.outlineGuessed && h('p', { class: 'quiet' }, 'Le fichier ne donne pas le contour : le cadre est approximatif.'),
+      h('p', {}, b.flat ? 'Les deux faces sont côte à côte, comme dans le fichier.' : b.boards > 1 ? `Ce fichier contient ${b.boards} cartes, posées l’une à côté de l’autre.` : `Carte d’environ ${mm(w)} sur ${mm(t)}.`),
+      b.foldable && h('div', { class: 'top-row' },
+        h('button', { type: 'button', onclick: () => relayout({ flat: !b.flat }) }, b.flat ? 'Replier les faces' : 'Mettre à plat'),
+        !b.flat && h('button', { type: 'button', 'aria-pressed': String(b.swapped), title: 'Si le dessus et le dessous sont inversés', onclick: () => relayout({ swap: !b.swapped }) }, 'Échanger les faces')),
       h('p', {}, 'Clique sur une broche pour voir où va sa ligne, ou sur un composant pour voir ses broches.'),
+      h('h3', {}, 'Vérification du fichier'),
+      (() => { const [text, cls] = verdictOf(report()); return h('p', { class: 'verdict ' + cls }, text); })(),
+      h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: () => { state.panel = 'check'; refresh(); } }, 'Voir le rapport')),
+      ...starred(), ...spots(),
       h('h3', {}, 'Couleurs des broches'),
-      h('ul', { class: 'legend' }, [[INK.pwr, 'Alimentation'], [INK.sig, 'Signal'], [INK.gnd, 'Masse'], [INK.nc, 'Non connectée'], [INK.lead, 'Net choisi'], [INK.fault, 'Mesure en écart (cercle)']].map(([c, text]) => h('li', {}, h('i', { style: 'background:' + c }), text))),
+      h('ul', { class: 'legend' }, [[INK.pwr, 'Alimentation'], [INK.sig, 'Signal'], [INK.gnd, 'Masse'], [INK.nc, 'Non connectée'], [INK.lead, 'Ligne choisie'], [INK.fault, 'Mesure en écart (cercle)']].map(([c, text]) => h('li', {}, h('i', { style: 'background:' + c }), text))),
       h('h3', {}, 'Raccourcis'),
-      h('dl', { class: 'keys' }, [['F', 'chercher'], ['Espace', 'changer de face'], ['R', 'pivoter'], ['0', 'voir toute la carte'], ['Échap', 'tout désélectionner'], ['Retour arrière', 'sélection précédente']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+      h('dl', { class: 'keys' }, [['F', 'chercher'], ['Espace', 'changer de face'], ['R', 'pivoter'], ['0', 'voir toute la carte'], ['Échap', 'tout désélectionner'], ['Retour arrière', 'sélection et vue précédentes'], ['D', 'mode développeur']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
       h('h3', {}, 'Fichiers chiffrés'),
       h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: () => askKey('xzz', false) }, 'Clé .pcb'), h('button', { type: 'button', onclick: () => askKey('fz', false) }, 'Clé .fz')),
+      h('h3', {}, 'Réglages avancés'),
+      h('div', { class: 'top-row' },
+        h('button', { type: 'button', 'aria-pressed': String(b.turned), title: 'Si les puces sont numérotées à l’envers', onclick: () => relayout({ turn: !(state.data.layout && state.data.layout.turn) }) }, 'Retourner en miroir'),
+        h('button', { type: 'button', 'aria-pressed': String(state.dev), onclick: toggleDev }, 'Mode développeur')),
     ].filter(Boolean);
+  }
+  function toggleDev() {
+    state.dev = !state.dev;
+    refresh();
+  }
+
+  function starred() {
+    const list = (state.data.stars || []).map((s) => {
+      const x = s.kind === 'net' ? findNet(s.name) : state.board.partByName.get(s.name);
+      return x && h('li', {}, link(s.name, () => (s.kind === 'net' ? toNet(x) : toPart(x))));
+    }).filter(Boolean);
+    return list.length ? [h('h3', {}, 'Favoris'), h('ul', { class: 'plain' }, list)] : [];
+  }
+  function spots() {
+    const all = state.data.spots || [];
+    const rows = notesHereAll().map((n) => h('li', {}, link(n.text, () => show([[n.x - 150, n.y - 150], [n.x + 150, n.y + 150]], n.side, 0.6) || refresh()),
+      ' ', h('button', { type: 'button', class: 'mini', onclick: () => { state.data.spots = all.filter((o) => o !== n); save(); refresh(); } }, 'Retirer')));
+    return [h('h3', {}, 'Notes sur la carte'), rows.length > 0 && h('ul', { class: 'plain' }, rows),
+      h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: () => { state.placing = true; document.body.classList.add('placing'); notice('Clique à l’endroit de la carte où poser la note.'); } }, 'Poser une note'))].filter(Boolean);
   }
 
   function partView(part) {
@@ -917,7 +1456,7 @@
   function netView(net, pin) {
     const byPart = new Map();
     for (const p of net.pins) if (p.part) byPart.set(p.part, (byPart.get(p.part) || []).concat(p));
-    const tests = net.pins.filter((p) => p.test);
+    const tests = net.pins.filter((p) => p.test || p.probe);
     const parts = [...byPart.keys()].sort((a, b) => partRank(a) - partRank(b) || SondeBoard.collator.compare(a.name, b.name));
     const rows = parts.map((part) => {
       const pins = byPart.get(part);
@@ -929,12 +1468,19 @@
         h('td', {}, other ? link(other.name, () => toPin(part.pins.find((p) => p.net === other)), 'Suivre la ligne à travers ' + part.name) : ''));
     });
     const out = [];
-    if (pin) out.push(h('p', { class: 'quiet' }, pin.part ? `${pin.part.name}, broche ${pin.num || '#' + pin.order}` : 'Point de test' + (pin.num || pin.name ? ' ' + (pin.num || pin.name) : '')));
+    if (pin) out.push(h('p', { class: 'quiet' }, pinTitle(pin)));
+    if (net.kind === 'nc' && pin) {
+      return out.concat(h('h2', {}, 'Non connectée'),
+        h('p', {}, 'Le fichier ne relie cette broche à aucune autre.'),
+        h('p', { class: 'quiet' }, `La carte compte ${plural(net.pins.length, 'broche', 'broches')} dans ce cas. Elles ne sont pas reliées entre elles.`));
+    }
     out.push(h('h2', {}, net.name),
-      h('p', { class: 'quiet' }, [kindName[net.kind], plural(net.pins.length, 'broche', 'broches'), tests.length && plural(tests.length, 'point de test', 'points de test'), net.traces.length && 'pistes affichées'].filter(Boolean).join(', ')));
+      h('p', { class: 'quiet' }, [kindName[net.kind], plural(net.pins.length, 'broche', 'broches'), tests.length && plural(tests.length, 'point de test', 'points de test'), ].filter(Boolean).join(', ')),
+      net.kind === 'nc' && h('p', {}, 'Ces broches ne sont pas reliées entre elles.'),
+      net.about && h('p', {}, net.about));
     if (net.kind !== 'nc') out.push(meter(net), h('label', { class: 'field' }, 'Note', h('textarea', { rows: 2, value: netData(net).note || '', oninput: (e) => { edit('nets', net.name, (d) => { d.note = e.target.value; }); if (state.tab === 'measures') renderList(); } })));
     if (tests.length) {
-      out.push(h('h3', {}, 'Où poser la pointe'), h('div', {}, tests.slice(0, 12).flatMap((p, i) => [i ? ', ' : '', link((p.name || p.num || 'Point ' + (i + 1)) + (sideName(p.side) ? ` (${sideName(p.side)})` : ''), () => toPin(p))])));
+      out.push(h('h3', {}, 'Où poser la pointe'), h('div', {}, tests.slice(0, 12).flatMap((p, i) => [i ? ', ' : '', link((p.part ? p.part.name + ' ' + (p.num || '#' + p.order) : p.name || p.num || 'Point ' + (i + 1)) + (sideName(p.side) ? ` (${sideName(p.side)})` : ''), () => toPin(p))])));
     }
     out.push(h('h3', {}, 'Composants reliés'), ...table([{ text: 'Composant', width: '34%' }, { text: 'Broches', width: '24%' }, { text: 'Mène à' }], rows, 80));
     return out;
@@ -965,7 +1511,7 @@
         e.target.value = showValue(v, 'd').replace(' V', '');
         set(key)(e);
       };
-      const fromFile = mode === 'd' ? net.diode : '';
+      const fromFile = fileValue(net, mode);
       box.replaceChildren(
         h('div', { class: 'segment', role: 'group', 'aria-label': 'Type de mesure' }, Object.entries(MODES).map(([k, r]) => h('button', { type: 'button', 'aria-pressed': String(k === mode), onclick: () => { state.mode = k; fill(); } }, r.label))),
         h('div', { class: 'lcd' },
@@ -1068,11 +1614,12 @@
 
   // --------------------------------------------------------------- actions
 
-  function pick(accept, run) {
+  function pick(accept, run, many) {
     const input = $('picker');
     input.accept = accept;
+    input.multiple = !!many;
     input.value = '';
-    input.onchange = () => { if (input.files[0]) run(input.files[0]); };
+    input.onchange = () => { if (input.files[0]) run(many ? input.files : input.files[0]); };
     input.click();
   }
   function flip(side) {
@@ -1086,13 +1633,15 @@
     paint();
   }
 
-  $('open').onclick = $('open2').onclick = () => pick('', openFile);
+  $('open').onclick = $('open2').onclick = () => pick('', openFiles, true);
   $('demo').onclick = () => openBytes(new TextEncoder().encode(SondeDemo.file()), 'Console de démonstration.cad', JSON.parse(JSON.stringify(SondeDemo.measures)));
   $('sides').onclick = (e) => e.target.dataset.side && flip(e.target.dataset.side);
   $('rotate').onclick = rotate;
   $('find').onclick = () => { document.body.classList.add('searching'); $('search').select(); };
   $('find-close').onclick = () => document.body.classList.remove('searching');
   $('fit').onclick = fit;
+  $('show').onclick = displayMenu;
+  canvas.addEventListener('pointerdown', () => { $('display').hidden = true; });
   $('ghost').onclick = () => { state.ghost = !state.ghost; refresh(); };
   $('links').onclick = () => { state.links = !state.links; refresh(); };
   $('tabs').onclick = (e) => e.target.dataset.tab && setTab(e.target.dataset.tab);
@@ -1123,7 +1672,14 @@
     }
     if (e.key === 'Escape') {
       if (typing) e.target.blur();
-      else select({}, true);
+      else if (state.placing) {
+        state.placing = false;
+        document.body.classList.remove('placing');
+      } else if (!$('display').hidden) $('display').hidden = true;
+      else if (state.panel) {
+        state.panel = '';
+        refresh();
+      } else select({}, true);
       return;
     }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1135,6 +1691,7 @@
     } else if (e.key === 'f' || e.key === 'F' || e.key === '/') $('search').select();
     else if (e.key === ' ') flip();
     else if (e.key === 'r' || e.key === 'R') rotate();
+    else if (e.key === 'd' || e.key === 'D') toggleDev();
     else if (e.key === '0') fit();
     else if (e.key === '+' || e.key === '=') zoomAt(width / 2, height / 2, 1.35);
     else if (e.key === '-') zoomAt(width / 2, height / 2, 1 / 1.35);
@@ -1151,7 +1708,7 @@
     e.preventDefault();
     depth = 0;
     document.body.classList.remove('dropping');
-    if (e.dataTransfer.files[0]) openFile(e.dataTransfer.files[0]);
+    if (e.dataTransfer.files[0]) openFiles(e.dataTransfer.files);
   });
   new ResizeObserver(resize).observe($('stage'));
 })();
