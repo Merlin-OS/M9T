@@ -6,12 +6,13 @@
 <!-- Aucune connexion possible : les cartes et les mesures restent sur la machine. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:">
 <title>Sonde</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314443b'/%3E%3Cpath d='M7 24 19 12' stroke='%23e5352b' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='22.5' cy='8.5' r='4.5' fill='%23d8b25a'/%3E%3C/svg%3E">
+<link rel="icon" href="logo.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="empty">
 <header class="bar">
-  <button id="open" class="primary" type="button">Ouvrir un fichier</button>
+  <button id="open" type="button">Ouvrir un fichier</button>
+  <button id="cards" type="button" title="Toutes les cartes déjà ouvertes ou trouvées sur ce PC">Mes cartes</button>
   <div class="file"><strong id="file-name">Aucune carte ouverte</strong><span id="file-info"></span></div>
   <div class="tools" id="tools">
     <button type="button" id="find">Chercher</button>
@@ -24,6 +25,9 @@
     <button type="button" class="toggle" id="ghost" title="Montrer en transparence les composants de l’autre face">Autre face</button>
     <button type="button" class="toggle" id="links" title="Relier par un pointillé les broches de la ligne choisie, quand le fichier n’a pas les pistes">Liaisons</button>
     <button type="button" id="show" aria-haspopup="true" title="Choisir ce qui est affiché">Affichage</button>
+    <span class="gap"></span>
+    <button type="button" id="meter" aria-pressed="false" title="Multimètre et alimentation virtuels (M)">Multimètre</button>
+    <button type="button" id="fault" aria-pressed="false" title="Trouver une panne, pas à pas (P)">Diagnostic</button>
   </div>
 </header>
 <main>
@@ -43,12 +47,24 @@
     <div class="tip" id="tip" hidden></div>
     <div class="welcome" id="welcome">
       <h1>Dépose un boardview ici</h1>
-      <p>Formats lus : .pcb (XZZ et PADS, téléphones et consoles), .brd, .bdv, .asc, .bvr, .brd2, .cad et .fz.</p>
+      <p>Formats lus : .pcb (XZZ et PADS, téléphones et consoles), .brd, .bdv, .asc, .bvr, .brd2, .cad, .fz, .kicad_pcb, .d356, et les tableaux de broches en texte. Une archive .zip s’ouvre directement.</p>
       <div class="welcome-actions">
-        <button type="button" class="primary" id="open2">Ouvrir un fichier</button>
-        <button type="button" id="demo">Essayer avec une carte de démonstration</button>
+        <button type="button" id="open2">Ouvrir un fichier</button>
       </div>
       <p class="quiet">Rien n’est envoyé sur Internet. Tes cartes et tes mesures restent sur cet ordinateur.</p>
+    </div>
+    <div class="shelf" id="shelf" hidden>
+      <div class="shelf-top">
+        <h1>Mes cartes</h1>
+        <input id="shelf-search" type="search" placeholder="Marque, modèle ou numéro" aria-label="Chercher dans mes cartes" autocomplete="off" spellcheck="false">
+        <button type="button" id="shelf-back">Revenir à la carte ouverte</button>
+      </div>
+      <div id="shelf-list"></div>
+      <div class="shelf-foot">
+        <p class="quiet" id="shelf-note" role="status"></p>
+        <button type="button" id="shelf-again" hidden>Chercher à nouveau</button>
+        <label class="check" id="shelf-auto-line" hidden><input type="checkbox" id="shelf-auto"> Chercher à chaque démarrage</label>
+      </div>
     </div>
     <div class="legend-bar" id="legend" hidden></div>
     <canvas id="map" width="180" height="130" hidden aria-label="Carte entière. Cliquer pour s’y rendre."></canvas>
@@ -65,10 +81,21 @@
 <script src="outline.js"></script>
 <script src="xzz.js"></script>
 <script src="pads.js"></script>
+<script src="cad.js"></script>
+<script src="guess.js"></script>
 <script src="parsers.js"></script>
 <script src="board.js"></script>
 <script src="check.js"></script>
-<script src="demo.js"></script>
+<script src="bench.js"></script>
+<script src="strokes.js"></script>
+<script src="plugs.js"></script>
+<script src="real.js"></script>
+<script src="notation.js"></script>
+<script src="plan.js"></script>
+<script src="shelf.js"></script>
+<script src="doctor.js"></script>
+<script src="journal.js"></script>
+<script src="atelier.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

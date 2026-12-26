@@ -33,7 +33,9 @@ var SondeParsers = (function () {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch (e) {
       try {
-        return new TextDecoder('gb18030').decode(bytes);
+        // Le chinois va par paires d'octets hauts ; des octets hauts tous isolés sont du Windows occidental (µ, é).
+        const alone = !bytes.some((b, i) => b > 0x7f && bytes[i + 1] > 0x7f);
+        return new TextDecoder(alone ? 'windows-1252' : 'gb18030').decode(bytes);
       } catch (e2) {
         return latin1(bytes);
       }
@@ -123,10 +125,13 @@ var SondeParsers = (function () {
     return { count, symbols };
   }
 
-  function inflate(src, pos) {
+  // bare : sans l'en-tête zlib de deux octets, comme dans les .zip et les .gz.
+  function inflate(src, pos, bare) {
     const bad = () => new BoardError('Le contenu compressé du fichier est abîmé.');
-    if ((src[pos] & 15) !== 8 || ((src[pos] << 8) | src[pos + 1]) % 31 !== 0) throw bad();
-    pos += 2;
+    if (!bare) {
+      if ((src[pos] & 15) !== 8 || ((src[pos] << 8) | src[pos + 1]) % 31 !== 0) throw bad();
+      pos += 2;
+    }
     let out = new Uint8Array(Math.max(65536, src.length * 4));
     let op = 0;
     let buf = 0;
@@ -326,6 +331,55 @@ var SondeParsers = (function () {
     return { straight, turned, axis, votes };
   }
 
+  // Les .brd2 tirés de KiCad comptent le texte imprimé dans la taille du composant :
+  // le cadre est trop grand et décalé. La preuve : une résistance ou un condensateur a ses
+  // deux broches au milieu de son corps, et ici le cadre n'est pas centré sur elles.
+  function trimText(raw) {
+    const pins = raw.parts.map(() => []);
+    for (const p of raw.pins) if (pins[p.part] && Number.isFinite(p.x) && Number.isFinite(p.y)) pins[p.part].push(p);
+    const list = [];
+    let pairs = 0;
+    let off = 0;
+    raw.parts.forEach((part, i) => {
+      if (pins[i].length < 2 || !part.frame.every(Number.isFinite)) return;
+      const xs = pins[i].map((p) => p.x);
+      const ys = pins[i].map((p) => p.y);
+      const f = part.frame;
+      const box = [Math.min(f[0], f[2]), Math.min(f[1], f[3]), Math.max(f[0], f[2]), Math.max(f[1], f[3])];
+      const core = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      const gap = [core[0] - box[0], core[1] - box[1], box[2] - core[2], box[3] - core[3]];
+      if (gap.some((g) => g < 0)) return;
+      list.push({ part, core, gap, two: xs.length === 2 });
+      if (xs.length === 2 && /^[RC]\d/i.test(part.name)) {
+        pairs++;
+        if (Math.abs(gap[0] - gap[2]) > 4 || Math.abs(gap[1] - gap[3]) > 4) off++;
+      }
+    });
+    if (off < 5 || off < pairs * 0.3) return;
+    let done = 0;
+    for (const { part, core, gap, two } of list) {
+      // Un connecteur dépasse souvent d'un seul côté : son cadre reste celui du fichier.
+      if (!/^(R|C|L|FB|D|Q|U|Y|F)\d/i.test(part.name)) continue;
+      const fit = [0, 1].map((k) => {
+        const [a, b] = [gap[k], gap[k + 2]];
+        if (Math.abs(a - b) > 400) return [a, b]; // trop pour du texte : c'est la forme de la pièce
+        const span = core[k + 2] - core[k];
+        const least = two && span > 1 ? Math.min(a, b, span * 0.5 + 10) : Math.min(a, b);
+        return [least, least];
+      });
+      // Une résistance ou une ferrite n'est jamais plus large que longue.
+      if (two && /^(R|FB)\d/i.test(part.name)) {
+        const spans = [core[2] - core[0], core[3] - core[1]];
+        const k = spans[0] < spans[1] ? 0 : 1;
+        if (spans[k] < 2) fit[k] = fit[k].map((g) => Math.min(g, spans[1 - k] * 0.5 + 10));
+      }
+      if (fit[0][0] === gap[0] && fit[0][1] === gap[2] && fit[1][0] === gap[1] && fit[1][1] === gap[3]) continue;
+      part.frame = [core[0] - fit[0][0], core[1] - fit[1][0], core[2] + fit[0][1], core[3] + fit[1][1]];
+      done++;
+    }
+    if (done) note(raw, 'box-text', done + ' composants');
+  }
+
   function parseBRD2(text) {
     const raw = emptyRaw('BRD2');
     const nets = new Map();
@@ -381,6 +435,9 @@ var SondeParsers = (function () {
         part.mount = 'th';
         part.side = 'O';
       }
+    });
+    trimText(raw);
+    raw.parts.forEach((part) => {
       const [x0, y0, x1, y1] = part.frame;
       if (part.frame.every(Number.isFinite) && x0 !== x1 && y0 !== y1) part.body = [x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0];
       delete part.frame;
@@ -493,6 +550,11 @@ var SondeParsers = (function () {
     for (const part of raw.parts) {
       if (placed.has(part.name)) part.pkg = placed.get(part.name);
     }
+    // Certains outils écrivent la même couche partout. Une pièce ne peut pas avoir toutes ses
+    // broches sur l'autre face : c'est alors la face écrite à côté de son nom qui compte.
+    const across = raw.parts.map(() => true);
+    for (const pin of raw.pins) if (pin.part >= 0 && (!pin.side || pin.side === 'O' || pin.side === raw.parts[pin.part].side)) across[pin.part] = false;
+    for (const pin of raw.pins) if (pin.part >= 0 && across[pin.part]) pin.side = raw.parts[pin.part].side;
     raw.segs = polyline(outline, true);
     return raw;
   }
@@ -1104,11 +1166,11 @@ var SondeParsers = (function () {
   }
 
   // keys : { xzz, fz }, clés de l'utilisateur déjà converties, ou absentes.
-  function parseRaw(bytes, fileName, keys) {
-    return settle(readAny(bytes, fileName, keys));
+  function parseRaw(bytes, fileName, keys, unit) {
+    return settle(readAny(bytes, fileName, keys, unit));
   }
 
-  function readAny(bytes, fileName, keys) {
+  function readAny(bytes, fileName, keys, unit) {
     const ext = (/\.([^.]+)$/.exec(fileName || '') || ['', ''])[1].toLowerCase();
     const head = latin1(bytes.subarray(0, 4096));
     const has = (s) => head.includes(s);
@@ -1116,6 +1178,7 @@ var SondeParsers = (function () {
     if (!bytes.length) throw new BoardError('Le fichier est vide.');
     if (head.startsWith('%PDF')) throw new BoardError('C’est un schéma PDF. Sonde ouvre les fichiers boardview, à demander avec le schéma de la carte.');
     if (/^(PK\x03\x04|Rar!|7z\xbc\xaf)/.test(head)) throw new BoardError('C’est une archive. Décompresse-la, puis ouvre le fichier boardview qu’elle contient.');
+    if (head.startsWith('\x1f\x8b\x08')) return readAny(gunzip(bytes), fileName.replace(/\.gz$/i, ''), keys, unit);
 
     if (BRD_MAGIC.every((b, i) => bytes[i] === b) || (has('str_length:') && has('var_data:'))) return parseBRD(bytes);
     if (has('dd:1.3?,r?-=bb')) return parseBDV(decodeText(decodeBDV(bytes)));
@@ -1131,10 +1194,83 @@ var SondeParsers = (function () {
 
     if (ext === 'asc') return parseBDV(joinASC([bytes]));
 
-    if (ext === 'tvw' || ext === 'bv' || ext === 'pcb') throw new BoardError('Le format .' + ext + ' n’est pas pris en charge. Essaie une version .brd, .bdv, .bvr, .cad ou .pcb (XZZ ou PADS) de la même carte.');
-    if (ext === 'brd') throw new BoardError('Ce .brd vient d’un logiciel de conception (Allegro ou Eagle), ce n’est pas un boardview.');
-    throw new BoardError('Format non reconnu. Sonde ouvre les fichiers .pcb (XZZ ou PADS), .brd, .bdv, .asc, .bvr, .brd2, .cad et .fz.');
+    const cad = SondeCAD.matches(head);
+    const tools = { BoardError, emptyRaw, note, unit };
+    if (cad) return SondeCAD.read[cad](decodeText(bytes), tools);
+
+    // Format inconnu. En texte, ses colonnes se devinent et se contrôlent ; sinon Sonde refuse.
+    const text = readable(bytes);
+    const raw = text && SondeGuess.read(text, tools);
+    if (raw) return raw;
+    const why = known(head, ext);
+    if (why) throw unknown(why, bytes, fileName);
+    if (ext === 'tvw' || ext === 'bv' || ext === 'pcb') throw unknown('Le format .' + ext + ' n’est pas pris en charge. Essaie une version .brd, .bdv, .bvr, .cad ou .pcb (XZZ ou PADS) de la même carte.', bytes, fileName);
+    throw unknown(text ? 'Ce fichier est du texte, mais Sonde n’y trouve pas de tableau donnant la place des broches.' : 'Format non reconnu. Sonde ouvre les fichiers .pcb (XZZ ou PADS), .brd, .bdv, .asc, .bvr, .brd2, .cad, .fz, .kicad_pcb, et les tableaux de broches en texte.', bytes, fileName);
   }
 
-  return { parseRaw, inflate, decodeText, joinASC, note, BoardError, KeyError };
+  // Formats reconnus mais pas encore lus : dire lequel, et quoi demander à la place.
+  function known(head, ext) {
+    if (/Standard (Jet|ACE) DB/.test(head)) return 'Ce fichier est une base de données Access, sans doute un boardview .bv. Sonde ne sait pas encore la lire. Essaie une version .brd ou .cad de la même carte.';
+    if (/<IPC-2581/.test(head)) return 'Ce fichier est au format IPC-2581. Sonde ne sait pas encore le lire.';
+    if (/^\s*\*?!?PADS-/.test(head)) return 'Ce fichier est un export texte de PADS. Sonde ne sait pas encore le lire.';
+    // Eagle d'avant la version 6 : des blocs de 24 octets, au lieu du texte lisible d'aujourd'hui.
+    if (/^\x10[\x00\x80][\s\S]{22}\x11\x00/.test(head)) return 'Ce .brd vient d’un ancien Eagle, d’avant la version 6. Sonde ne lit que les suivantes. Ouvre-le dans un Eagle plus récent, enregistre-le, puis redonne-le à Sonde.';
+    if (ext === 'brd') return 'Ce .brd n’est pas un boardview connu. Il vient sans doute d’Allegro, un logiciel de conception que Sonde ne sait pas lire.';
+    return '';
+  }
+
+  // Un refus garde de quoi ajouter le format plus tard : sa signature, jamais son contenu.
+  function unknown(message, bytes, fileName) {
+    const count = new Array(256).fill(0);
+    const part = bytes.subarray(0, 1 << 20);
+    for (const b of part) count[b]++;
+    const mix = count.reduce((s, n) => (n ? s - (n / part.length) * Math.log2(n / part.length) : s), 0);
+    const zlib = [];
+    for (let i = 0; i + 1 < part.length && zlib.length < 8; i++) if (part[i] === 0x78 && /^(1|94|156|218)$/.test(String(part[i + 1])) && zlibAt(part, i)) zlib.push(i);
+    const e = new BoardError(message);
+    e.sample = ['Diagnostic Sonde : format inconnu', 'Extension : ' + ((/\.([^.]+)$/.exec(fileName || '') || ['', 'aucune'])[1]), 'Taille : ' + bytes.length + ' octets',
+      'Début : ' + [...bytes.subarray(0, 64)].map((b) => b.toString(16).padStart(2, '0')).join(' '), 'Mélange : ' + mix.toFixed(2) + ' bits sur 8 (au-dessus de 7,9 : compressé ou chiffré)',
+      'Blocs compressés possibles : ' + (zlib.join(', ') || 'aucun'), 'Texte : ' + (readable(bytes) ? 'oui' : 'non')].join('\r\n') + '\r\n';
+    return e;
+  }
+
+  // Le texte d'un fichier, ou '' s'il est binaire.
+  function readable(bytes) {
+    const wide = bytes[0] === 0xff && bytes[1] === 0xfe;
+    if (wide) return new TextDecoder('utf-16le').decode(bytes);
+    const part = bytes.subarray(0, 65536);
+    let odd = 0;
+    for (const b of part) if (b < 9 || (b > 13 && b < 32)) odd++;
+    return odd > part.length * 0.002 ? '' : decodeText(bytes);
+  }
+
+  function gunzip(b) {
+    let at = 10;
+    const flags = b[3];
+    if (flags & 4) at += 2 + b[at] + b[at + 1] * 256;
+    for (const f of [8, 16]) if (flags & f) { while (b[at]) at++; at++; }
+    if (flags & 2) at += 2;
+    return inflate(b, at, true);
+  }
+
+  // Contenu d'une archive .zip : [{ name, bytes() }]. Les fichiers sous mot de passe sont écartés.
+  function unzip(b) {
+    const u16 = (i) => b[i] | (b[i + 1] << 8);
+    const u32 = (i) => (u16(i) | (u16(i + 2) << 16)) >>> 0;
+    let end = b.length - 22;
+    while (end >= 0 && end > b.length - 66000 && u32(end) !== 0x06054b50) end--;
+    if (end < 0 || u32(end) !== 0x06054b50) throw new BoardError('Cette archive .zip est incomplète ou abîmée.');
+    const out = [];
+    let at = u32(end + 16);
+    for (let n = u16(end + 10); n > 0 && u32(at) === 0x02014b50; n--) {
+      const [flags, how, size, start] = [u16(at + 8), u16(at + 10), u32(at + 20), u32(at + 42)];
+      const name = decodeText(b.subarray(at + 46, at + 46 + u16(at + 28)));
+      at += 46 + u16(at + 28) + u16(at + 30) + u16(at + 32);
+      if (flags & 1 || (how !== 0 && how !== 8) || name.endsWith('/')) continue;
+      out.push({ name: name.split(/[\\/]/).pop(), bytes: () => { const from = start + 30 + u16(start + 26) + u16(start + 28); return how ? inflate(b, from, true) : b.slice(from, from + size); } });
+    }
+    return out;
+  }
+
+  return { parseRaw, unzip, inflate, decodeText, joinASC, note, BoardError, KeyError };
 })();

@@ -16,13 +16,41 @@ var SondeBoard = (function () {
     // PP3V3_EN ou VBUS_DET commandent ou surveillent une alimentation, sans en être une.
     if (n.indexOf('/') < 1 && /[_-](EN|PG|PGOOD|PWRGD|DET|FB|SNS|SENSE|CTRL)\d*(_L|#)?$/i.test(n)) return 'sig';
     if (/^(\+|PP|[AD]?VCC|[AD]?VDD|VIN|VIO|VBAT|VBUS|VUSB|VSYS|VCORE|V\d|\d+([.,]\d+)?V)/i.test(n) || /_(VCC|VDD|VBUS|VBAT|VSYS)$/i.test(n)) return 'pwr';
+    // CPU_CORE, VGA_CORE, NVVDD : des alimentations, sans le préfixe habituel.
+    if (/CORE|NVVDD/i.test(n) && coreName(n)) return 'pwr';
     // Deux noms pour une même ligne : PP_VDD_MAIN/VDD_MAIN_SNS est bien l'alimentation.
     if (n.indexOf('/') > 0 && n.split('/').some((one) => netKind(one) === 'pwr')) return 'pwr';
     return 'sig';
   }
 
-  // KiCad écrit RESET# sous la forme ~{RESET}, et « / » sous la forme {slash}.
-  const clean = (name) => name.replace(/~\{([^{}]*)\}/g, '$1#').replace(/\{slash\}/g, '/');
+  // Alimentation du cœur d'un processeur (CPU, GPU, SoC), d'après son nom. Tous les mots
+  // du nom doivent être connus : PP_CPU en est une, PP_CPU_PLL et PP3V3_GPU n'en sont pas.
+  const CORE_WORD = /^(PP|P)?(NV)?V?(VCC|VDD|VDDCR|VDDC|CC|DD)?([PE]?CPU|GPU|APU|VGA|GFX|SOC|AXG|GTX?|NB)?[PE]?(CORE)?\d*$|^S\d(SW|\w)?$|^(AWAKE(SW)?|AON|VAR|[A-Z])$/;
+  const CORE_KEY = /(CPU|GPU|APU|GFX|SOC|AXG|GTX?|CORE|NVVDD|VDDCR|VDDC)\d*$/;
+  function coreName(name) {
+    const words = name.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+    const low = (w) => /^(PP|P)?(0V\d+|1V[0-4]\d*)$/.test(w);
+    const plain = words.filter((w) => !low(w));
+    // Une tension écrite dans le nom : seulement si elle est basse et que « CORE » y est aussi.
+    if (plain.length < words.length && !/CORE/i.test(name)) return false;
+    return plain.every((w) => CORE_WORD.test(w)) && plain.some((w) => CORE_KEY.test(w));
+  }
+
+  // Type de ligne pour juger une mesure : 'gnd', 'core', 'pwr', 'sig' ou 'nc'.
+  function ruleOf(name, kind) {
+    if (kind !== 'pwr' && kind !== 'sig') return kind;
+    const n = name[0] === '/' ? name.slice(name.lastIndexOf('/') + 1) : name;
+    for (const one of n.split('/')) {
+      // VCORE_SENSE touche directement l'alimentation qu'elle surveille.
+      const base = one.replace(/[_-](SNS|SENSE)\d*([_-][PN])?$/i, '');
+      if (netKind(base) === 'pwr' && coreName(base)) return 'core';
+    }
+    return kind;
+  }
+
+  // KiCad écrit RESET# sous la forme ~{RESET}, et code certains signes : « / » devient {slash}.
+  const SIGNS = { slash: '/', backslash: '\\', space: ' ', colon: ':', lt: '<', gt: '>', dblquote: '"' };
+  const clean = (name) => name.replace(/\{(\w+)\}/g, (m, e) => SIGNS[e] || m).replace(/~\{([^{}]*)\}/g, '$1#');
 
   // Les fichiers donnent la diode en millivolts entiers, ou OL.
   function fileDiode(v) {
@@ -35,12 +63,12 @@ var SondeBoard = (function () {
   function nearest(pins) {
     const s = pins.slice().sort((a, b) => a.x - b.x);
     for (let i = 0; i < s.length; i++) {
-      let best = s[i].near === undefined ? Infinity : s[i].near;
-      for (let j = i + 1; j < s.length && s[j].x - s[i].x < Math.max(best, s[j].near || 0, 1e-9) + 1e-9; j++) {
-        const d = Math.hypot(s[j].x - s[i].x, s[j].y - s[i].y);
-        if (d < 0.01) continue;
-        if (d < best) best = d;
-        if (s[j].near === undefined || d < s[j].near) s[j].near = d;
+      let best = Infinity;
+      for (const way of [1, -1]) {
+        for (let j = i + way; s[j] && Math.abs(s[j].x - s[i].x) < best; j += way) {
+          const d = Math.hypot(s[j].x - s[i].x, s[j].y - s[i].y);
+          if (d >= 0.01 && d < best) best = d;
+        }
       }
       s[i].near = best;
     }
@@ -165,6 +193,26 @@ var SondeBoard = (function () {
     return [[best.x - ax, best.y - ay], [best.x + bx, best.y - ay], [best.x + bx, best.y + by], [best.x - ax, best.y + by]];
   }
 
+  /* Quatre broches en croix : deux aux bouts, deux au milieu des côtés (condensateur à trois
+   * bornes, embase d'antenne). Rend l'axe des bouts et les deux écarts, sinon null. */
+  function crossOf(pins) {
+    if (pins.length !== 4) return null;
+    const [x, y] = [0, 1].map((k) => pins.reduce((s, p) => s + (k ? p.y : p.x), 0) / 4);
+    const v = pins.map((p) => [p.x - x, p.y - y]);
+    const far = Math.max(...v.map((a) => Math.hypot(...a)));
+    const facing = [1, 2, 3].find((i) => Math.hypot(v[0][0] + v[i][0], v[0][1] + v[i][1]) < far * 0.15);
+    if (!facing || !far) return null;
+    const [i, j] = [1, 2, 3].filter((k) => k !== facing);
+    const arm = (a, b) => ({ x: pins[b].x - pins[a].x, y: pins[b].y - pins[a].y, d: Math.hypot(pins[b].x - pins[a].x, pins[b].y - pins[a].y) });
+    const [A, B] = [arm(0, facing), arm(i, j)];
+    if (!A.d || !B.d || Math.hypot(v[i][0] + v[j][0], v[i][1] + v[j][1]) > far * 0.15 || Math.abs(A.x * B.x + A.y * B.y) > A.d * B.d * 0.12) return null;
+    const even = Math.max(A.d, B.d) < Math.min(A.d, B.d) * 1.1;
+    // Quatre broches en carré droit : leurs diagonales se croisent aussi, mais ce n'est pas une croix.
+    if (even && Math.min(Math.abs(A.x), Math.abs(A.y)) > A.d * 0.2) return null;
+    const [long, short] = (even ? Math.abs(A.x) > Math.abs(B.x) : A.d > B.d) ? [A, B] : [B, A];
+    return { x, y, ux: long.x / long.d, uy: long.y / long.d, long: long.d, short: short.d };
+  }
+
   // Sinon : plus petit rectangle, droit ou incliné, autour des broches. C'est une estimation.
   function partBox(pins) {
     // Rayon médian : une grosse pastille centrale ne doit pas gonfler le cadre.
@@ -172,7 +220,10 @@ var SondeBoard = (function () {
     const pts = pins.map((p) => [p.x, p.y]);
     let best = rectAt(pts, 1, 0);
     let margin = r * 1.5;
-    if (pins.length > 1) {
+    // En croix, le plus petit rectangle serait en biais : l'axe des bouts donne le vrai sens.
+    const cross = crossOf(pins);
+    if (cross) best = rectAt(pts, cross.ux, cross.uy);
+    else if (pins.length > 1) {
       const h = hull(pts);
       const flat = h.length <= 2;
       for (let i = 0; i < h.length; i++) {
@@ -231,9 +282,79 @@ var SondeBoard = (function () {
     for (const list of raw.vias.values()) for (let i = 0; i < list.length; i += 3) list[i] = sum - list[i];
   }
 
+  // Sur les cartes Apple récentes, un repère est un type suivi de quatre caractères : la page du
+  // schéma, puis le rang. CN001 est un condensateur de la page N0, pas un connecteur ; UN000 une puce.
+  // Preuve demandée : presque tous les C, R et U du fichier s'écrivent ainsi, sur plusieurs pages à lettre.
+  function pagedNames(parts) {
+    const all = parts.filter((p) => /^[CRU][0-9A-Z]/.test(p.name));
+    const paged = all.filter((p) => /^[CRU][0-9A-Z]{4}$/.test(p.name));
+    const pages = new Set(paged.filter((p) => /^C[A-Z]/.test(p.name)).map((p) => p.name[1]));
+    return all.length >= 40 && paged.length >= all.length * 0.97 && pages.size >= 4;
+  }
+  function pagedFamily(name) {
+    if (/^[CRLUQDJY][0-9A-Z]{4}$/.test(name)) return name[0].toLowerCase();
+    if (/^F[LB][0-9A-Z]{4}$/.test(name)) return 'l';
+    if (/^D[SZ][0-9A-Z]{4}$/.test(name)) return 'd';
+    return 'x';
+  }
+
+  // Longueur et largeur habituelles d'une pièce à deux broches, d'après l'écart de ses broches.
+  // Sert quand le fichier ne donne ni pastilles ni contour. Écarts relevés sur une vraie carte
+  // dont le schéma donne les boîtiers : 1 500 pièces, aucune hors de ces bornes.
+  function usualSize(kind, d) {
+    if (d < 26) return [24, 12]; // 0201
+    if (d < 44) return [40, 20]; // 0402
+    if (kind === 'l') return d < 53 ? [79, 60] : d < 62 ? [63, 31] : d < 80 ? [d * 1.4, d * 1.1] : d < 150 ? [126, 90] : [d * 1.22, d * 1.22]; // une grosse bobine est carrée
+    if (d < 61) return [63, 31]; // 0603
+    if (d < 92) return [79, 49]; // 0805
+    if (d < 150) return [126, 63]; // 1206
+    if (kind === 'r') return d < 206 ? [197, 98] : d < 245 ? [250, 126] : null;
+    return d < 200 ? [177, 126] : d < 280 ? [287, 169] : null; // au-delà de 5 mm : un bloc au tantale
+  }
+
+  // Donne sa taille à un composant : le cadre suit, et avec lui la zone où l'on clique.
+  // center : pour une pièce ronde, le centre au lieu de celui des broches.
+  function resize(part, size, center) {
+    let [cx, cy, ux, uy] = [(part.box[0][0] + part.box[2][0]) / 2, (part.box[0][1] + part.box[2][1]) / 2, 1, 0];
+    let [long, wide] = size;
+    if (center) [cx, cy] = center;
+    else if (part.pins.length === 2) {
+      const [p, q] = part.pins;
+      const d = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+      [cx, cy, ux, uy] = [(p.x + q.x) / 2, (p.y + q.y) / 2, (q.x - p.x) / d, (q.y - p.y) / d];
+      for (const pin of part.pins) if (pin.guessed) pin.r = Math.min(pin.r, wide / 2);
+      long = Math.max(long, d + p.r);
+    } else {
+      const [a, b, , c] = part.box;
+      const w = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      [ux, uy] = [(b[0] - a[0]) / w, (b[1] - a[1]) / w];
+      if (Math.hypot(c[0] - a[0], c[1] - a[1]) > w) [ux, uy] = [-uy, ux];
+    }
+    part.size = size;
+    const at = (i, j) => [cx + (ux * i * long - uy * j * wide) / 2, cy + (uy * i * long + ux * j * wide) / 2];
+    // Mêmes coins, dans le même ordre, qu'un cadre droit : le nom s'écrit dans le bon sens.
+    part.box = [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)];
+    part.extent = [Math.min(...part.box.map((c) => c[0])), Math.min(...part.box.map((c) => c[1])), Math.max(...part.box.map((c) => c[0])), Math.max(...part.box.map((c) => c[1]))];
+    part.frame = [part.box];
+    part.label = part.box;
+  }
+
+  /* Certains dessinateurs écrivent dans la valeur que la pièce n'est pas montée : « DNP »,
+   * « NA(10k) », « (na)100K ». Les mots clairs suffisent. « NA » ou « NC » veulent parfois dire
+   * « sans objet » : ils ne comptent que si la plupart des pièces du fichier ont une vraie valeur. */
+  const SURE = /(^|[\s(,;_/-])(DN[PIFSM]|NO[_ -]?(STUFF|POP|LOAD|MOUNT)|NOT[_ -](MOUNTED|FITTED|POPULATED|INSTALLED)|DO[_ -]NOT[_ -](MOUNT|FIT|POPULATE|INSTALL|STUFF))($|[\s),;_/-])/i;
+  const VAGUE = /^(NA|N\/A|NC|NM|NU)(\(.*\))?$|^\((NA|NC|NM|NU)\)/i;
+  function unfitted(parts) {
+    const vague = parts.filter((p) => VAGUE.test((p.value || '').trim()));
+    const told = parts.filter((p) => (p.value || '').trim()).length - vague.length;
+    const out = new Set(told > parts.length / 2 && vague.length < told / 3 ? vague : []);
+    for (const p of parts) if (p.off || SURE.test(p.value || '')) out.add(p);
+    return out;
+  }
+
   function build(raw, fileName) {
     const board = {
-      fileName, format: raw.format, unit: raw.unit, parts: [], pins: [], nets: [], bare: [], netByName: new Map(), partByName: new Map(),
+      fileName, format: raw.format, unit: raw.unit, guessed: raw.guessed || '', parts: [], pins: [], nets: [], bare: [], netByName: new Map(), partByName: new Map(),
       outline: [], outlineAdded: [], outlineGuessed: false, flat: raw.flat, boards: raw.boards || 1, foldable: false, swapped: false,
       turned: !!raw.turned, sided: raw.sided || '', votes: raw.votes, layered: raw.layered, diodes: 0, log: raw.log, expected: raw.expected, counts: raw.counts,
     };
@@ -251,14 +372,15 @@ var SondeBoard = (function () {
       return net;
     };
 
+    const empty = unfitted(raw.parts);
     const tmp = raw.parts.map((p) => ({
       name: p.name || '?', side: p.side || 'T', mount: p.mount || 'smd',
-      value: (p.value || '').trim(), desc: (p.desc || '').trim(), pkg: p.pkg || '', pins: [], box: null, core: null, body: p.body && p.body.length ? p.body : null, rot: p.rot || 0, real: null,
+      value: (p.value || '').trim(), desc: (p.desc || '').trim(), pkg: p.pkg || '', pins: [], box: null, core: null, body: p.body && p.body.length ? p.body : null, rot: p.rot || 0, real: null, absent: empty.has(p), unfit: empty.has(p),
     }));
     const addPin = (src, part, side) => {
       const pin = {
         id: board.pins.length + 1, x: src.x, y: src.y, sx: src.sx, sy: src.sy, r: src.r || 0, pad: src.pad || null, side, part, net: null,
-        num: src.num || '', name: clean(src.name || ''), test: !part && !src.orphan, orphan: !!src.orphan, probe: false, order: 0, diode: fileDiode(src.diode),
+        num: src.num || '', name: clean(src.name || ''), drill: src.drill || 0, test: !part && !src.orphan, orphan: !!src.orphan, probe: false, order: 0, diode: fileDiode(src.diode),
       };
       pin.net = netFor(src.net);
       pin.net.pins.push(pin);
@@ -304,16 +426,27 @@ var SondeBoard = (function () {
     for (const [name, list] of raw.traces) netFor(name).traces = list;
     for (const [name, list] of raw.vias) netFor(name).vias = list;
 
+    const paged = pagedNames(tmp.filter((part) => part.pins.length));
     for (const part of tmp) {
       if (!part.pins.length) {
         if (!part.name.startsWith('...')) board.bare.push(part);
         continue;
       }
       radii(part.pins);
+      if (paged) part.family = pagedFamily(part.name);
+      // Rien n'est soudé ici : un point de test, ou une jonction de cuivre (XW).
+      const point = part.pins.length === 1 && part.pins[0].guessed && (/^TP/.test(part.name) || (paged && /^PP/.test(part.name)));
+      if (point) part.pins[0].r = 9;
+      part.empty = point || (paged && /^XW/.test(part.name));
       const drawn = bodyBox(part);
       part.real = drawn && drawn.real;
       part.box = drawn ? drawn.box : partBox(part.pins);
       part.extent = [Math.min(...part.box.map((c) => c[0])), Math.min(...part.box.map((c) => c[1])), Math.max(...part.box.map((c) => c[0])), Math.max(...part.box.map((c) => c[1]))];
+      if (!drawn && part.pins.length === 2 && 'rcl'.includes(family(part)) && part.pins.every((p) => p.guessed && p.side !== 'O')) {
+        const [p, q] = part.pins;
+        const size = usualSize(family(part), Math.hypot(p.x - q.x, p.y - q.y));
+        if (size) resize(part, size);
+      }
       part.shape = drawn ? shapeOf(part) : null;
       part.frame = part.shape || [part.box];
       part.label = part.shape ? labelBox(part) : part.box;
@@ -333,6 +466,12 @@ var SondeBoard = (function () {
     if (!board.pins.length) return null;
 
     board.nets = [...board.netByName.values()].filter((n) => n.pins.length);
+    // PP3V3_S2_REG_SNS relie 84 broches : c'est l'alimentation elle-même, après sa résistance de mesure.
+    // Une vraie ligne de surveillance n'en relie que quelques-unes.
+    for (const net of board.nets) {
+      const rail = net.kind === 'sig' && net.pins.length >= 12 && /^(.+)[_-](SNS|SENSE)$/i.exec(net.name);
+      if (rail && netKind(rail[1]) === 'pwr') net.kind = 'pwr';
+    }
     // Référence d'un net : la valeur de diode la plus fréquente sur ses broches.
     for (const net of board.nets) {
       const votes = new Map();
@@ -349,6 +488,21 @@ var SondeBoard = (function () {
       }
       if (net.diode) board.diodes++;
     }
+    // Une bobine laisse passer le courant continu : au multimètre, la ligne qui la suit
+    // se mesure comme celle d'en face. C'est le cas de la sortie d'un régulateur (SW, LX).
+    for (const net of board.nets) net.rule = ruleOf(net.name, net.kind);
+    const rank = { core: 3, gnd: 2, pwr: 1 };
+    for (const part of board.parts) {
+      if (family(part) !== 'l') continue;
+      for (const net of new Set(part.pins.map((p) => p.net))) {
+        const other = net.kind === 'sig' && across(part, net);
+        const rule = other && ruleOf(other.name, other.kind);
+        if (rank[rule] > (rank[net.rule] || 0)) {
+          net.rule = rule;
+          net.like = { net: other, part };
+        }
+      }
+    }
     board.parts.sort(byName);
     board.nets.sort(byName);
 
@@ -362,6 +516,24 @@ var SondeBoard = (function () {
     for (const p of board.pins) {
       grow(p.x - p.r, p.y - p.r);
       grow(p.x + p.r, p.y + p.r);
+    }
+    // Une grosse bobine estimée ne recouvre pas les broches de ses voisines.
+    const big = board.parts.filter((part) => part.size && part.size[0] >= 150 && family(part) === 'l');
+    if (big.length) {
+      board.bounds = { x0, y0, x1, y1 };
+      SondeGeo.index(board);
+    }
+    for (const part of big) {
+      const [p, q] = part.pins;
+      const d = Math.hypot(q.x - p.x, q.y - p.y);
+      const [ux, uy] = [(q.x - p.x) / d, (q.y - p.y) / d];
+      let half = part.size[1] / 2;
+      for (const o of board.pinsIn(...part.extent)) {
+        if (o.part === part || (o.side !== part.side && o.side !== 'O' && !board.flat)) continue;
+        const [x, y] = [o.x - (p.x + q.x) / 2, o.y - (p.y + q.y) / 2];
+        if (Math.abs(x * ux + y * uy) < part.size[0] / 2) half = Math.min(half, Math.max(Math.abs(-x * uy + y * ux) - o.r, d * 0.2));
+      }
+      if (half * 2 < part.size[1]) resize(part, [part.size[0], half * 2]);
     }
     for (const part of board.parts) for (const c of part.box) grow(c[0], c[1]);
     board.outline = SondeOutline.loops(raw.segs);
@@ -380,8 +552,8 @@ var SondeBoard = (function () {
   // layout : { flat, swap, turn } pour garder les faces côte à côte, les échanger,
   // ou retourner toute la carte en miroir.
   function load(bytes, fileName, keys, layout) {
-    const { flat, swap, turn } = layout || {};
-    const raw = SondeParsers.parseRaw(bytes, fileName, keys);
+    const { flat, swap, turn, unit } = layout || {};
+    const raw = SondeParsers.parseRaw(bytes, fileName, keys, unit);
     const plan = raw.flat ? SondeOutline.plan(raw) : null;
     if (plan && !flat) SondeOutline.fold(raw, plan, swap);
     orient(raw, turn);
@@ -412,7 +584,13 @@ var SondeBoard = (function () {
     d: ['Diodes', /^P?(D|ZD|LED|TVS)\d/i], q: ['Transistors', /^P?Q\d/i], u: ['Puces', /^(P?U|IC)\d/i],
     j: ['Connecteurs', /^(J|JP|CN|CON|P|USB)\d/i], y: ['Quartz', /^(Y|X|XTAL)\d/i], x: ['Autres', /^/],
   };
-  const family = (part) => part.family || (part.family = Object.keys(FAMILIES).find((k) => FAMILIES[k][1].test(part.name.replace(/^N_/, ''))));
+  // Un repère hors usage (HDMI1, DC5, X1) dont la valeur dit une prise en est une.
+  const PLUG = /CONN|JACK|HDMI|USB.?[ABC]|TYPE.?C|RECEPTACLE|STEMMA|QWIIC|FPC|FFC|HEADER/i;
+  function familyOf(part) {
+    const kind = Object.keys(FAMILIES).find((k) => FAMILIES[k][1].test(part.name.replace(/^N_/, '')));
+    return 'xy'.includes(kind) && part.pins.length >= 4 && PLUG.test(part.name + ' ' + (part.value || '')) ? 'j' : kind;
+  }
+  const family = (part) => part.family || (part.family = familyOf(part));
 
   // Pour un composant à deux nets, le net situé de l'autre côté.
   function across(part, net) {
@@ -429,9 +607,34 @@ var SondeBoard = (function () {
   // --------------------------------------------------------------- mesures
 
   const MODES = {
-    d: { label: 'Diode', unit: 'V', tol: 0.1, floor: 0.015, low: 0.02 },
-    v: { label: 'Tension', unit: 'V', tol: 0.05, floor: 0.03, low: null },
-    o: { label: 'Résistance', unit: 'Ω', tol: 0.15, floor: 1, low: 2 },
+    d: { label: 'Diode', unit: 'V' },
+    v: { label: 'Tension', unit: 'V' },
+    o: { label: 'Résistance', unit: 'Ω' },
+  };
+
+  // Seuils par type de ligne. Origine des chiffres : docs/AUDIT.md, « Jugement des mesures ».
+  //   down, up  écart accepté sous et au-dessus de la référence (0.1 = 10 %)
+  //   far       au-delà de l'écart accepté et jusqu'à « far », c'est seulement à confirmer
+  //   floor     écart toujours accepté : précision du multimètre et des cordons
+  //   short     sans référence : court-circuit possible en dessous
+  //   low       sans référence : valeur basse ; avec référence : court-circuit probable
+  const RULES = {
+    pwr: {
+      d: { down: 0.1, up: 0.1, floor: 0.015, short: 0.005, low: 0.02 },
+      v: { down: 0.05, up: 0.05, floor: 0.03, short: 0.05, low: 0.05 },
+      o: { down: 0.15, up: 0.15, floor: 1, short: 2, low: 5 },
+    },
+    core: {
+      d: { down: 0.5, up: 1, far: [0.75, 3], floor: 0.003, low: 0.02 },
+      v: { down: 0.5, up: 0.75, floor: 0.03, short: 0.05, low: 0.05 },
+      o: { down: 0.5, up: 1, far: [0.75, 3], floor: 0.3, low: 11 },
+    },
+    sig: {
+      d: { down: 0.1, up: 0.1, floor: 0.015, short: 0.02, low: 0.02 },
+      v: { down: 0.1, up: 0.1, floor: 0.05 }, // 0 V est un état normal
+      o: { down: 0.15, up: 0.15, floor: 1, short: 2, low: 2 },
+    },
+    gnd: { d: { low: 0.02 }, v: { low: 0.05 }, o: { low: 2 } },
   };
 
   // Accepte 0,452 / 452m / 4k7 / 10 kΩ / OL. Renvoie un nombre, Infinity (OL) ou null.
@@ -462,27 +665,52 @@ var SondeBoard = (function () {
     return f(v, 3) + ' V';
   }
 
-  // Compare une mesure à sa référence. state : '', 'ok', 'bad' ou 'warn'.
-  function judge(entry, mode, kind) {
-    const rule = MODES[mode];
+  // Compare une mesure à sa référence, selon le type de ligne (net.rule).
+  // state : '', 'ok', 'bad' ou 'warn'. hint : ce qu'il faut faire ensuite, s'il y a lieu.
+  function judge(entry, mode, type) {
+    const kind = RULES[type] ? type : 'sig';
     const m = readValue(entry && entry.m, mode);
     const r = readValue(entry && entry.r, mode);
     if (m === null) return { state: '', text: entry && entry.m ? 'Valeur illisible' : '' };
-    const low = rule.low !== null && Math.abs(m) <= rule.low && kind !== 'gnd';
+    let rule = RULES[kind][mode];
+
+    // La masse est sa propre référence.
+    if (kind === 'gnd') {
+      if (Math.abs(m) <= rule.low) return { state: 'ok', text: 'Conforme' };
+      return { state: 'warn', text: 'Devrait être proche de zéro', hint: 'Cette ligne est reliée à la masse. Vérifie le contact de la pointe, puis les soudures.' };
+    }
+
+    const off = { text: 'Pas de tension', hint: 'Ligne éteinte ou en court-circuit : vérifie en résistance, carte débranchée.' };
     if (r === null) {
-      if (low) return { state: 'warn', text: 'Proche de zéro : court-circuit possible' };
-      return { state: '', text: 'Sans référence' };
+      if (Math.abs(m) <= rule.short) return mode === 'v' ? { state: 'warn', ...off } : { state: 'warn', text: 'Proche de zéro : court-circuit possible' };
+      if (!(Math.abs(m) <= rule.low)) return { state: '', text: 'Sans référence' };
+      if (kind === 'core') return { state: '', text: 'Souvent normal ici', hint: 'Une alimentation de processeur descend souvent à quelques ohms, parfois sous 1 Ω. Seule une carte saine du même modèle permet de trancher.' };
+      return { state: 'warn', text: 'Basse : à comparer', hint: (mode === 'd' ? 'Confirme en résistance, puis compare' : 'Compare') + ' à une carte saine du même modèle.' };
     }
     if (m === Infinity || r === Infinity) {
       if (m === r) return { state: 'ok', text: 'Conforme' };
       return { state: 'bad', text: m === Infinity ? 'Ligne ouverte' : 'Devrait être OL' };
     }
-    const gap = Math.abs(m - r);
-    if (gap <= Math.max(Math.abs(r) * rule.tol, rule.floor)) return { state: 'ok', text: 'Conforme' };
-    if (low) return { state: 'bad', text: 'Court-circuit probable' };
-    if (r === 0) return { state: 'bad', text: 'Écart avec la référence' };
-    const pct = Math.round(((m - r) / Math.abs(r)) * 100);
-    return { state: 'bad', text: 'Écart de ' + (pct > 0 ? '+' : '−') + Math.abs(pct) + ' %' };
+    // Une référence presque nulle dit que la ligne est du même genre, quel que soit son nom.
+    // Sans cela, la marge fixe déclarerait conforme un court-circuit franc.
+    if (mode !== 'v' && Math.abs(r) <= rule.low) rule = RULES.core[mode];
+
+    const gap = m - r;
+    const size = Math.abs(gap);
+    const part = gap < 0 ? 0 : 1;
+    const faint = rule.far && Math.abs(m) < Math.abs(r) * (1 - rule.down);
+    if (size <= Math.max(Math.abs(r) * (part ? rule.up : rule.down), rule.floor)) {
+      if (faint) return { state: 'warn', text: 'Trop proche de zéro pour conclure', hint: 'À ces valeurs, les cordons du multimètre comptent autant que la ligne. Touche les pointes entre elles et retire cette valeur.' };
+      return { state: 'ok', text: 'Conforme' };
+    }
+    if (Math.abs(r) <= rule.floor) return { state: 'bad', text: 'Écart avec la référence' };
+    if (mode === 'v') {
+      if (Math.abs(m) <= rule.low) return { state: 'bad', ...off };
+    } else if (Math.abs(m) <= rule.low && (!rule.far || Math.abs(m) < Math.abs(r) * (1 - rule.far[0]))) return { state: 'bad', text: 'Court-circuit probable' };
+    const pct = Math.round((gap / Math.abs(r)) * 100);
+    const text = 'Écart de ' + (pct > 0 ? '+' : '−') + Math.abs(pct) + ' %';
+    if (rule.far && size <= Math.abs(r) * rule.far[part]) return { state: 'warn', text, hint: 'Deux puces saines peuvent différer autant. À confirmer sur une autre carte.' };
+    return { state: 'bad', text };
   }
 
   // Tableau repère / valeur, en CSV ou collé depuis un tableur.
@@ -527,5 +755,5 @@ var SondeBoard = (function () {
     return out;
   }
 
-  return { load, build, orient, family, FAMILIES, across, netKind, readValue, showValue, judge, readBOM, fingerprint, MODES, collator };
+  return { load, build, resize, crossOf, orient, family, FAMILIES, across, netKind, ruleOf, readValue, showValue, judge, readBOM, fingerprint, MODES, collator };
 })();

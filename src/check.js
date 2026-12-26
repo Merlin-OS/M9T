@@ -36,12 +36,17 @@ var SondeCheck = (function () {
     recentred: ['warn', 'Composants décalés dans le fichier, recalés sur leurs pistes', 'Le fichier donne la position de leur centre, mais les dessine à partir de leur première broche. Leurs pistes montrent la vraie place, à 1 mil près.'],
     'pads-version': ['warn', 'Version du format jamais essayée', 'Sonde a été vérifié avec une autre version des .pcb PADS. Contrôle quelques composants avant de t’y fier.'],
     'pad-code': ['info', 'Pastilles d’une forme inconnue', 'Leur position est exacte, leur taille est estimée.'],
+    'box-text': ['info', 'Cadres élargis par du texte, resserrés', 'Le fichier compte le texte imprimé dans la taille des composants. Sonde recentre le cadre sur les broches.'],
     'part-box': ['bad', 'Broches hors de l’encombrement de leur composant', 'Le fichier dit où s’arrête chaque composant, et ces broches en sortent. Leur position est douteuse.'],
     'net-empty': ['warn', 'Lignes sans aucune broche', 'Le fichier les nomme sans rien y relier.'],
     'net-twice': ['bad', 'Une même ligne porte deux noms', 'Le premier nom est gardé.'],
     'net-short': ['warn', 'Lignes au nombre de liaisons inattendu', 'Le fichier annonce un autre nombre de liaisons que celui qu’il contient.'],
     'net-unnamed': ['info', 'Lignes sans nom', 'Le fichier relie ces broches entre elles sans nommer la ligne.'],
     'outline-lines': ['info', 'Contour pris dans les lignes dessinées', 'Le fichier ne déclare pas de contour, mais des lignes fermées entourent les composants.'],
+    guessed: ['warn', 'Format inconnu, compris par déduction', 'Sonde a reconnu les colonnes de ce fichier toute seule, et les distances entre broches le confirment. Compare quand même quelques broches avec la vraie carte.'],
+    'guess-side': ['warn', 'Face des composants inconnue', 'Le fichier ne la donne pas : tout est affiché dessus.'],
+    'guess-net': ['warn', 'Lignes inconnues', 'Le fichier ne dit pas quelles broches sont reliées.'],
+    zones: ['info', 'Zones de cuivre non dessinées', 'Les masses et alimentations en grandes surfaces ne sont pas affichées. Les liaisons entre broches sont complètes.'],
     'tracks-none': ['info', 'Aucune piste dans ce fichier', 'Il dit quelles broches sont reliées, pas par où passe le cuivre. Sonde n’en invente pas.'],
     'tracks-unread': ['warn', 'Pistes non affichées', 'Ce fichier contient des pistes que Sonde ne sait pas encore lire. Les liaisons entre broches sont complètes.'],
     'unit-wrong': ['info', 'Unité mal annoncée', 'Le fichier annonce des millimètres, mais ses dimensions sont en mils. Sonde les lit en mils.'],
@@ -53,6 +58,7 @@ var SondeCheck = (function () {
     overlap: 'Aucune pastille à cheval sur une autre ligne', missed: 'Aucune pastille à côté de sa piste', outside: 'Toutes les broches sont sur la carte', names: 'Chaque repère est unique',
     bare: 'Tous les composants ont des broches', alone: 'Aucune ligne à une seule broche', outline: 'Le contour est complet', upside: 'Aucune face ne semble en miroir',
     sided: 'Le dessus et le dessous sont identifiés', size: 'Les dimensions sont plausibles', 'guess-pads': 'La taille des pastilles vient du fichier', 'guess-parts': 'Le cadre des composants vient du fichier',
+    'plan-doubt': 'Aucune pièce à l’aspect incertain', 'plan-kind': 'Aucun repère trompeur', 'plan-lack': 'La taille des petites pièces vient du fichier',
   };
 
   function run(board) {
@@ -79,17 +85,20 @@ var SondeCheck = (function () {
     }
     const clash = [];
     const twice = [];
+    const under = [];
     const faces = (a, b) => board.flat || a.side === 'O' || b.side === 'O' || a.side === b.side;
     for (const list of spots.values()) {
       for (let i = 1; i < list.length; i++) {
         const q = list.slice(0, i).find((o) => faces(o, list[i]));
         if (!q) continue;
         const item = { text: `${pinName(list[i])} (${list[i].net.name}) sur ${pinName(q)} (${q.net.name})`, pin: list[i] };
-        if (q.net !== list[i].net) clash.push(item);
+        if (q.net !== list[i].net && q.part && q.part === list[i].part && (q.net.kind === 'nc' || list[i].net.kind === 'nc')) under.push(item);
+        else if (q.net !== list[i].net) clash.push(item);
         else if (q.part === list[i].part) twice.push(item);
       }
     }
     add('clash', 'bad', 'Broches superposées sur des lignes différentes', 'Deux broches ne peuvent pas être au même endroit sans être reliées. L’une des deux est fausse dans le fichier.', clash);
+    add('under', 'info', 'Pastilles sans ligne posées sur une broche de la même puce', 'Souvent un découpage de la grosse pastille du dessous. Fie-toi à la broche qui porte un nom de ligne.', under);
     add('twice', 'info', 'Broches écrites en double', 'Même endroit, même ligne : sans conséquence.', twice);
 
     // Deux pastilles de lignes différentes qui se touchent : impossible sur une vraie carte.
@@ -191,6 +200,21 @@ var SondeCheck = (function () {
     add('guess-pads', 'info', 'Tailles de pastilles estimées', 'Le fichier ne donne pas leur taille. Leur position, elle, est exacte.', [], guessed);
     const loose = board.parts.filter((p) => !p.real).length;
     add('guess-parts', 'info', 'Cadres de composants estimés', 'Le fichier ne donne pas leur contour : le cadre entoure les broches.', [], loose);
+
+    // Ce que le schéma prouve de l'aspect des pièces, et ce qu'il laisse en doute.
+    const off = board.parts.filter((p) => p.absent);
+    if (off.length) add('plan-off', 'info', 'Non montées d’après le ' + (board.planned ? 'schéma' : 'fichier'), 'Seules leurs pastilles sont dessinées.', off.map((p) => ({ text: p.name, part: p })));
+    if (board.planned) {
+      const say = (p, text) => ({ text: p.name + ' : ' + text, part: p });
+      const known = ['', 'plan', 'like', 'file'];
+      const { family, FAMILIES } = SondeBoard;
+      add('plan-doubt', 'warn', 'Pièces à l’aspect incertain', 'Le schéma ne suffit pas à prouver leur taille ou leur type. Ce sont les seules à comparer avec la vraie carte.', board.parts.map((p) => [p, SondePlan.proof(p)]).filter(([, why]) => !known.includes(why)).map(([p, why]) => say(p, why)));
+      add('plan-kind', 'info', 'Repères trompeurs', 'Leur valeur dans le schéma dit une autre nature que leur nom. Elles sont dessinées selon le schéma.', board.parts.filter((p) => p.named && family(p) !== p.named).map((p) => say(p, FAMILIES[family(p)][0].toLowerCase())));
+      const choice = board.parts.filter((p) => p.spec && p.spec.option && !p.absent);
+      if (choice.length) add('plan-option', 'info', 'Montées selon la version de la carte', 'Le schéma les réserve à certaines versions. Elles sont dessinées, mais peuvent manquer sur la tienne.', choice.map((p) => say(p, p.spec.option)));
+      const none = board.parts.filter((p) => !p.spec && p.pins.length > 1);
+      if (none.length) add('plan-none', 'info', 'Composants que le schéma ne décrit pas', 'Leur repère n’y est pas, ou rien de lisible ne l’accompagne.', none.map((p) => ({ text: p.name, part: p })));
+    } else add('plan-lack', 'info', 'Schéma non associé', 'Sans lui, la taille et le type des petites pièces sont estimés d’après leurs broches. Dépose le PDF du schéma sur la carte pour les prouver.', [], board.parts.filter((p) => !p.real && p.pins.length === 2).length);
 
     const order = { bad: 0, warn: 1, info: 2, ok: 3 };
     out.sort((a, c) => order[a.level] - order[c.level]);

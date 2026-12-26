@@ -159,5 +159,135 @@ var SondeCrypt = (function () {
     return Int32Array.from(list, (h) => parseInt(h, 16) | 0);
   }
 
-  return { desDecryptor, rc6Decrypt, readKey };
+  // ---------------------------------------------------- PDF sans mot de passe
+
+  function md5(src) {
+    const n = src.length;
+    const all = new Uint8Array((((n + 8) >> 6) + 1) * 64);
+    all.set(src);
+    all[n] = 128;
+    const view = new DataView(all.buffer);
+    view.setUint32(all.length - 8, (n * 8) >>> 0, true);
+    view.setUint32(all.length - 4, Math.floor(n / 536870912), true);
+    const turn = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    let [a, b, c, d] = [0x67452301, 0xefcdab89 | 0, 0x98badcfe | 0, 0x10325476];
+    for (let at = 0; at < all.length; at += 64) {
+      const old = [a, b, c, d];
+      for (let i = 0; i < 64; i++) {
+        const k = i >> 4;
+        const f = k === 0 ? (b & c) | (~b & d) : k === 1 ? (d & b) | (~d & c) : k === 2 ? b ^ c ^ d : c ^ (b | ~d);
+        const g = [i, 5 * i + 1, 3 * i + 5, 7 * i][k] & 15;
+        const sum = (a + f + Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) + view.getInt32(at + g * 4, true)) | 0;
+        const r = turn[k * 4 + (i & 3)];
+        [a, d, c, b] = [d, c, b, (b + ((sum << r) | (sum >>> (32 - r)))) | 0];
+      }
+      a = (a + old[0]) | 0;
+      b = (b + old[1]) | 0;
+      c = (c + old[2]) | 0;
+      d = (d + old[3]) | 0;
+    }
+    const out = new Uint8Array(16);
+    [a, b, c, d].forEach((v, i) => new DataView(out.buffer).setInt32(i * 4, v, true));
+    return out;
+  }
+
+  function rc4(key, src) {
+    const s = Uint8Array.from({ length: 256 }, (v, i) => i);
+    for (let i = 0, j = 0; i < 256; i++) {
+      j = (j + s[i] + key[i % key.length]) & 255;
+      [s[i], s[j]] = [s[j], s[i]];
+    }
+    const out = new Uint8Array(src.length);
+    for (let n = 0, i = 0, j = 0; n < src.length; n++) {
+      i = (i + 1) & 255;
+      j = (j + s[i]) & 255;
+      [s[i], s[j]] = [s[j], s[i]];
+      out[n] = src[n] ^ s[(s[i] + s[j]) & 255];
+    }
+    return out;
+  }
+
+  // AES-128 en chaîne : les 16 premiers octets sont le point de départ.
+  let aesBox = null;
+  const twice = (x) => ((x << 1) ^ (x & 128 ? 27 : 0)) & 255;
+  function aesTables() {
+    const s = new Uint8Array(256);
+    const back = new Uint8Array(256);
+    let p = 1, q = 1;
+    do {
+      p ^= twice(p);
+      q ^= q << 1;
+      q ^= q << 2;
+      q ^= q << 4;
+      q &= 255;
+      if (q & 128) q ^= 9;
+      const x = q ^ (q << 1 | q >> 7) ^ (q << 2 | q >> 6) ^ (q << 3 | q >> 5) ^ (q << 4 | q >> 4);
+      s[p] = (x ^ 99) & 255;
+    } while (p !== 1);
+    s[0] = 99;
+    const by = [9, 11, 13, 14].map(() => new Uint8Array(256));
+    for (let i = 0; i < 256; i++) {
+      back[s[i]] = i;
+      const two = twice(i), four = twice(two), eight = twice(four);
+      by[0][i] = eight ^ i;
+      by[1][i] = eight ^ two ^ i;
+      by[2][i] = eight ^ four ^ i;
+      by[3][i] = eight ^ four ^ two;
+    }
+    return { s, back, by };
+  }
+  function aesDecrypt(key, src) {
+    aesBox = aesBox || aesTables();
+    const { s, back, by: [n9, n11, n13, n14] } = aesBox;
+    const w = new Uint8Array(176);
+    w.set(key);
+    for (let i = 16, rc = 1; i < 176; i += 4) {
+      let t = [w[i - 4], w[i - 3], w[i - 2], w[i - 1]];
+      if (i % 16 === 0) {
+        t = [s[t[1]] ^ rc, s[t[2]], s[t[3]], s[t[0]]];
+        rc = twice(rc);
+      }
+      for (let k = 0; k < 4; k++) w[i + k] = w[i + k - 16] ^ t[k];
+    }
+    const size = src.length - (src.length % 16) - 16;
+    if (size <= 0) return new Uint8Array(0);
+    const out = new Uint8Array(size);
+    const a = new Uint8Array(16);
+    const b = new Uint8Array(16);
+    for (let at = 0; at < size; at += 16) {
+      for (let i = 0; i < 16; i++) a[i] = src[at + 16 + i] ^ w[160 + i];
+      for (let round = 9; ; round--) {
+        for (let i = 0; i < 16; i++) b[(i + 4 * (i & 3)) & 15] = back[a[i]];
+        for (let i = 0; i < 16; i++) b[i] ^= w[round * 16 + i];
+        if (!round) break;
+        for (let i = 0; i < 16; i += 4) {
+          const [p, q, r, t] = [b[i], b[i + 1], b[i + 2], b[i + 3]];
+          a[i] = n14[p] ^ n11[q] ^ n13[r] ^ n9[t];
+          a[i + 1] = n9[p] ^ n14[q] ^ n11[r] ^ n13[t];
+          a[i + 2] = n13[p] ^ n9[q] ^ n14[r] ^ n11[t];
+          a[i + 3] = n11[p] ^ n13[q] ^ n9[r] ^ n14[t];
+        }
+      }
+      for (let i = 0; i < 16; i++) out[at + i] = b[i] ^ src[at + i];
+    }
+    const pad = out[size - 1];
+    return pad >= 1 && pad <= 16 ? out.subarray(0, size - pad) : out;
+  }
+
+  // Beaucoup de PDF sont chiffrés mais s'ouvrent sans mot de passe : la clé se calcule alors
+  // avec ce que contient le fichier. Rend null s'il faut un mot de passe.
+  const BLANK = Uint8Array.from('28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a'.match(/../g), (x) => parseInt(x, 16));
+  function pdfKey({ R, V, O, U, P, id, length, metadata }) {
+    const size = V === 1 ? 5 : (length || 40) >> 3;
+    const join = (...list) => Uint8Array.from(list.flatMap((x) => [...x]));
+    let key = md5(join(BLANK, O.subarray(0, 32), [P & 255, (P >> 8) & 255, (P >> 16) & 255, (P >> 24) & 255], id, R >= 4 && metadata === false ? [255, 255, 255, 255] : []));
+    if (R >= 3) for (let i = 0; i < 50; i++) key = md5(key.subarray(0, size));
+    key = key.slice(0, size);
+    let check = R === 2 ? rc4(key, BLANK) : md5(join(BLANK, id));
+    if (R >= 3) for (let i = 0; i < 20; i++) check = rc4(key.map((x) => x ^ i), check);
+    for (let i = 0; i < (R === 2 ? 32 : 16); i++) if (check[i] !== U[i]) return null;
+    return key;
+  }
+
+  return { desDecryptor, rc6Decrypt, readKey, md5, rc4, aesDecrypt, pdfKey };
 })();

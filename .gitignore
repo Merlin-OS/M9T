@@ -2,5 +2,6 @@
 .claude/
 __pycache__/
 *.pyc
+/dist/Sonde.exe
 # Jamais de vrais boardviews ni de clés dans le dépôt.
 /cartes/

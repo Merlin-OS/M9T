@@ -15,7 +15,7 @@
       else if (k in el && k !== 'list') el[k] = v;
       else el.setAttribute(k, v);
     }
-    for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c);
+    for (const c of children.flat(5)) if (c !== null && c !== undefined && c !== false) el.append(c);
     return el;
   }
   const plural = (n, one, many) => n.toLocaleString('fr') + ' ' + (n > 1 ? many : one);
@@ -31,6 +31,7 @@
     limit: 300,
     mode: 'd',
     ghost: false,
+    real: true, // aspect de photo, ou schéma en couleurs
     opacity: 0.45,
     links: true,
     hidden: new Set(), // familles de composants masquées
@@ -97,12 +98,13 @@
     for (const k of Object.keys(entry)) if (blank(entry[k])) delete entry[k];
     if (!Object.keys(entry).length) delete box[name];
     if (kind === 'nets') reflag();
+    else atelier.reset();
     save();
     paint();
   }
 
   function verdicts(net) {
-    return Object.keys(MODES).map((mode) => Object.assign({ mode }, judge(entryOf(net, mode), mode, net.kind))).filter((v) => v.text && netData(net)[v.mode]);
+    return Object.keys(MODES).map((mode) => Object.assign({ mode }, judge(entryOf(net, mode), mode, net.rule))).filter((v) => v.text && netData(net)[v.mode]);
   }
 
   function reflag() {
@@ -143,10 +145,23 @@
 
   // ----------------------------------------------------------- ouverture
 
+  const PDF = /\.pdf$/i;
+
   // Une carte livrée en plusieurs fichiers .asc s'ouvre d'un seul coup.
   async function openFiles(list) {
     const files = [...list];
     const asc = files.filter((f) => /\.asc$/i.test(f.name));
+    // Une carte et son schéma : on ouvre la carte, le schéma la complète.
+    const plans = files.filter((f) => PDF.test(f.name));
+    if (plans.length && files.length - plans.length === 1) {
+      const file = files.find((f) => !plans.includes(f));
+      await openFile(file);
+      if (!state.board || state.board.fileName !== file.name) return;
+      for (const f of plans) await openFile(f);
+      return;
+    }
+    // Plusieurs cartes d'un coup : elles sont rangées, à toi de choisir laquelle ouvrir.
+    if (files.length > 1 && !asc.length) return addAll(files);
     if (asc.length < 2) return files[0] && openFile(files[0]);
     const parts = await Promise.all(asc.map((f) => f.arrayBuffer().then((b) => new Uint8Array(b))));
     const name = asc[0].name.replace(/[-_ .]*(format|pins|nails|parts|nets)?\.asc$/i, '') || 'Carte';
@@ -157,10 +172,39 @@
     }
   }
 
+  function isBoard(bytes, name) {
+    try {
+      return !!SondeParsers.parseRaw(bytes, name, {}).pins.length;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Une archive .zip : la carte et son schéma en sortent, le reste est ignoré.
+  async function openZip(bytes, name) {
+    const wanted = /\.(brd2?|bvr|bdv|pcb|cad|fz|asc|kicad_pcb|ipc|d356|cae|pdf)$/i;
+    let inside;
+    try {
+      const all = SondeParsers.unzip(bytes).filter((f) => !/\.(png|jpe?g|gif|bmp|webp|exe|dll|url|html?|docx?|xlsx?)$/i.test(f.name)).map((f) => ({ name: f.name, bytes: f.bytes(), sure: wanted.test(f.name) }));
+      const other = all.filter((f) => !f.sure).sort((a, b) => b.bytes.length - a.bytes.length);
+      // Extension inconnue : les fichiers que Sonde sait lire. À défaut, le plus gros, pour dire pourquoi il est refusé.
+      const extra = all.some((f) => f.sure && !PDF.test(f.name)) ? [] : other.filter((f) => isBoard(f.bytes, f.name)).slice(0, 1);
+      const keep = all.filter((f) => f.sure || extra.includes(f));
+      inside = (keep.length ? keep : other.filter((f) => !/\.(txt|md|csv|json)$/i.test(f.name)).slice(0, 1)).map((f) => new File([f.bytes], f.name));
+    } catch (e) {
+      return dialog('Impossible d’ouvrir ' + name, h('p', {}, e instanceof SondeParsers.BoardError ? e.message : 'Cette archive est abîmée.'), [{ label: 'Fermer', main: true }]);
+    }
+    if (!inside.length) return dialog('Aucune carte dans ' + name, h('p', {}, 'Cette archive ne contient ni boardview ni schéma que Sonde sache lire, ou elle est protégée par un mot de passe.'), [{ label: 'Fermer', main: true }]);
+    return openFiles(inside);
+  }
+
   async function openFile(file) {
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4) return openZip(bytes, file.name);
+    if (PDF.test(file.name)) return addPlan(bytes, file.name);
     if (/\.json$/i.test(file.name)) return importMeasures(bytes);
-    if (/\.(csv|tsv)$/i.test(file.name)) return importValues(bytes);
+    // Un tableau : la place des broches d'une carte, sinon les valeurs de la carte ouverte.
+    if (/\.(csv|tsv)$/i.test(file.name) && !isBoard(bytes, file.name)) return importValues(bytes);
     openBytes(bytes, file.name);
   }
 
@@ -169,7 +213,7 @@
     return { xzz: SondeCrypt.readKey(saved.xzz, 'xzz'), fz: SondeCrypt.readKey(saved.fz, 'fz') };
   }
 
-  function openBytes(bytes, name, starter) {
+  function openBytes(bytes, name) {
     let board;
     saveNow();
     const stored = store.get('carte:' + SondeBoard.fingerprint(bytes));
@@ -177,7 +221,11 @@
       board = SondeBoard.load(bytes, name, keys(), stored && stored.layout);
     } catch (e) {
       if (e instanceof SondeParsers.KeyError) askKey(e.kind, e.wrong, () => openBytes(bytes, name));
-      else if (e instanceof SondeParsers.BoardError) dialog('Impossible d’ouvrir ' + name, h('p', {}, e.message), [{ label: 'Fermer', main: true }]);
+      else if (e instanceof SondeParsers.BoardError) {
+        // Format inconnu : sa signature suffit pour l'étudier, sans donner la carte.
+        const save = { label: 'Enregistrer le diagnostic', run: () => download(name.replace(/\.[^.]*$/, '') + ' - diagnostic.txt', '\ufeff' + e.sample, 'text/plain') };
+        dialog('Impossible d’ouvrir ' + name, h('div', {}, h('p', {}, e.message), e.sample && h('p', { class: 'quiet' }, 'Le diagnostic décrit le format du fichier, pas son contenu : il sert à l’ajouter à Sonde.')), [e.sample && save, { label: 'Fermer', main: true }].filter(Boolean));
+      }
       else {
         console.error(e);
         dialog('Impossible d’ouvrir ' + name, h('p', {}, 'Le fichier est abîmé ou son format diffère de ce que Sonde connaît.'), [{ label: 'Fermer', main: true }]);
@@ -185,12 +233,14 @@
       return;
     }
     state.source = bytes;
-    state.data = stored || { app: 'sonde', version: 1, file: name, parts: {}, nets: Object.assign({}, starter) };
+    state.data = stored || { app: 'sonde', version: 1, file: name, parts: {}, nets: {} };
     setBoard(board, name);
+    remember(board.id, board, bytes, name, true, joinPlan(board));
   }
 
   function setBoard(board, name) {
     state.board = board;
+    atelier.reset(true);
     state.outlinePath = new Path2D();
     for (const path of board.outline) {
       path.forEach(([x, y], i) => (i ? state.outlinePath.lineTo(x, y) : state.outlinePath.moveTo(x, y)));
@@ -208,10 +258,10 @@
     state.view.rot = 0;
     reflag();
     document.body.classList.remove('empty');
-    document.title = name + ' – Sonde';
-    $('file-name').textContent = name;
-    $('file-info').textContent = `${board.format}, ${plural(board.parts.length, 'composant', 'composants')}, ${plural(board.nets.length, 'net', 'nets')}`
-      + (board.diodes ? `, ${plural(board.diodes, 'net avec sa diode de référence', 'nets avec leur diode de référence')}` : '');
+    $('cards').setAttribute('aria-pressed', 'false');
+    $('shelf').hidden = true;
+    nameBoard();
+    aboutFile();
     $('sides').hidden = board.flat;
     $('ghost').hidden = board.flat;
     const { bad } = report();
@@ -221,12 +271,329 @@
     refresh();
   }
 
+  function aboutFile() {
+    const { board } = state;
+    const name = board.fileName;
+    $('file-info').textContent = ($('file-name').textContent === name ? '' : name.replace(/\s+/g, ' ') + ', ') + `${board.format}, ${plural(board.parts.length, 'composant', 'composants')}, ${plural(board.nets.length, 'net', 'nets')}`
+      + (board.diodes ? `, ${plural(board.diodes, 'net avec sa diode de référence', 'nets avec leur diode de référence')}` : '')
+      + (board.planned ? ', schéma associé' : '');
+  }
+
+  // En haut : le modèle quand il est connu, sinon le nom du fichier.
+  function nameBoard() {
+    const { id, fileName } = state.board;
+    const known = shelf.cards.find((c) => c.id === id) || SondeShelf.describe(fileName);
+    const name = known.brand || known.edited ? known.title : fileName;
+    document.title = name + ' – Sonde';
+    $('file-name').textContent = name;
+    $('file-name').title = fileName;
+  }
+
+  // --------------------------------------------------------- schéma PDF
+
+  // Ce que le schéma dit de chaque composant : valeur, boîtier, taille, monté ou non.
+  // La fenêtre reste vivante pendant la lecture.
+  async function readPlan(bytes, board, step) {
+    const pdf = SondePlan.open(bytes);
+    const pages = [];
+    let since = performance.now();
+    for (let n = 0; n < pdf.pages; n++) {
+      pages.push(pdf.texts(n));
+      if (performance.now() - since < 30) continue;
+      if (step) step(n + 1, pdf.pages);
+      await new Promise((ok) => setTimeout(ok));
+      since = performance.now();
+    }
+    const parts = SondePlan.gather(pages, board);
+    if (SondePlan.trusted(parts, board)) return { parts, rails: SondePlan.rails(pages, board) };
+    throw new SondeParsers.BoardError(pages.some((p) => p.length) ? 'Ce schéma ne nomme pas les composants de cette carte. C’est sans doute celui d’un autre modèle.' : 'Ce PDF ne contient que des images : Sonde ne peut pas en lire le texte.');
+  }
+
+  function applyPlan(board, parts, rails) {
+    SondePlan.apply(board, parts);
+    board.rails = rails || {};
+    if (state.board !== board) return;
+    state.report = null;
+    thumb.key = '';
+    aboutFile();
+    refresh();
+  }
+
+  // À l'ouverture d'une carte : ce que son schéma avait déjà appris.
+  async function joinPlan(board) {
+    try {
+      const plan = await SondeShelf.plan(board.id);
+      if (plan) applyPlan(board, plan.parts, plan.rails);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  // Associe un schéma à une carte rangée. Rend le nombre de composants reconnus.
+  async function attach(card, board, bytes, name, step) {
+    const { parts, rails } = await readPlan(bytes, board, step);
+    applyPlan(board, parts, rails);
+    if (card) {
+      Object.assign(card, { plan: name, planned: SondePlan.VERSION, look: snapshot(board), drawn: SondeReal.VERSION });
+      await SondeShelf.put(card, null, { parts, rails });
+      renderShelf();
+    }
+    return board.parts.filter((p) => p.spec).length;
+  }
+
+  // Un schéma déposé à la main : pour la carte affichée, sinon pour la carte rangée du même numéro.
+  async function addPlan(bytes, name) {
+    const fail = (text) => dialog('Schéma non associé', h('div', {}, h('p', {}, text), h('p', { class: 'quiet' }, 'Fichier : ' + name)), [{ label: 'Fermer', main: true }]);
+    if (!state.board || document.body.classList.contains('empty')) {
+      const card = shelf.cards.find((c) => SondeShelf.goesWith(name, c.name));
+      if (!card) return fail('Ouvre d’abord la carte qui va avec ce schéma, puis dépose le PDF.');
+      await openCard(card);
+      if (!state.board || state.board.id !== card.id) return;
+    }
+    const { board } = state;
+    try {
+      const n = await attach(shelf.cards.find((c) => c.id === board.id), board, bytes, name, (at, all) => notice(`Lecture du schéma, page ${at} sur ${all}.`));
+      const off = board.parts.filter((p) => p.absent).length;
+      notice(`Schéma associé : ${plural(n, 'composant reconnu', 'composants reconnus')} sur ${board.parts.length}` + (off ? `, dont ${plural(off, 'non monté', 'non montés')}` : '') + '.', true);
+    } catch (e) {
+      $('notice').hidden = true;
+      if (!(e instanceof SondeParsers.BoardError)) console.error(e);
+      fail(e instanceof SondeParsers.BoardError ? e.message : 'Ce PDF est abîmé, ou écrit d’une façon que Sonde ne connaît pas.');
+    }
+  }
+
+  // ---------------------------------------------------------- mes cartes
+
+  const shelf = { cards: [], note: '', busy: false };
+
+  // Range une carte. Une carte retirée à la main ne revient que si on la rouvre.
+  const snapshot = (board) => SondeReal.picture(board, 640, 300).toDataURL('image/webp', 0.86);
+  async function remember(id, board, bytes, name, opened, first) {
+    const old = shelf.cards.find((c) => c.id === id);
+    const card = old || Object.assign({ id, name }, SondeShelf.describe(name));
+    if (board) Object.assign(card, { parts: board.parts.length, format: board.format, locked: false });
+    else card.locked = true;
+    if (opened) {
+      card.opened = Date.now();
+      store.set('retirees', (store.get('retirees') || []).filter((x) => x !== id));
+    }
+    if (!old) shelf.cards.push(card);
+    try {
+      // Le fichier d'abord, la vignette ensuite.
+      if (!old || !(await SondeShelf.bytes(id))) await SondeShelf.put(card, bytes);
+      await first;
+      if (board && board.parts.length && card.drawn !== SondeReal.VERSION) {
+        await new Promise((ok) => setTimeout(ok, 60)); // la carte ouverte s'affiche d'abord
+        card.look = snapshot(board);
+        card.drawn = SondeReal.VERSION;
+      }
+      await SondeShelf.put(card);
+    } catch (e) {
+      console.error(e);
+      if (opened) notice('Cette carte n’a pas pu être gardée dans « Mes cartes ». Garde bien son fichier.');
+    }
+    renderShelf();
+  }
+
+  // Lit un fichier sans rien afficher. Rend l'empreinte de la carte, ou rien si ce n'en est pas une.
+  async function shelve(bytes, name) {
+    const id = SondeBoard.fingerprint(bytes);
+    if ((store.get('retirees') || []).includes(id)) return id;
+    let board = null;
+    try {
+      board = SondeBoard.load(bytes, name, keys());
+      if (!board.parts.length || !board.pins.length) return '';
+    } catch (e) {
+      if (!(e instanceof SondeParsers.KeyError)) return '';
+    }
+    await remember(id, board, bytes, name, false);
+    return id;
+  }
+
+  async function addAll(files) {
+    showShelf();
+    const lost = [];
+    const before = shelf.cards.length;
+    let linked = 0;
+    for (const f of [...files].sort((a, b) => PDF.test(a.name) - PDF.test(b.name))) {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      if (PDF.test(f.name)) {
+        const done = await linkPlan(bytes, f.name, shelf.cards.filter((c) => !c.locked && SondeShelf.goesWith(f.name, c.name)));
+        if (done) linked += done;
+        else lost.push(f.name);
+        continue;
+      }
+      store.set('retirees', (store.get('retirees') || []).filter((x) => x !== SondeBoard.fingerprint(bytes)));
+      if (!(await shelve(bytes, f.name))) lost.push(f.name);
+    }
+    const n = shelf.cards.length - before;
+    notice((n ? plural(n, 'carte ajoutée', 'cartes ajoutées') : 'Aucune nouvelle carte') + (linked ? ', ' + plural(linked, 'schéma associé', 'schémas associés') : '') + (lost.length ? '. Fichiers non reconnus : ' + lost.join(', ') : '') + '.', lost.length > 0);
+  }
+
+  // Associe un schéma à des cartes rangées, sans rien afficher. Rend le nombre d'associations.
+  async function linkPlan(bytes, name, cards) {
+    let done = 0;
+    for (const card of cards) {
+      try {
+        const open = state.board && state.board.id === card.id;
+        const board = open ? state.board : SondeBoard.load(await SondeShelf.bytes(card.id), card.name, keys());
+        await attach(card, board, bytes, name);
+        done++;
+      } catch (e) {
+        if (!(e instanceof SondeParsers.BoardError)) console.error(e);
+      }
+    }
+    return done;
+  }
+
+  async function openCard(card) {
+    let bytes = null;
+    try {
+      bytes = await SondeShelf.bytes(card.id);
+    } catch (e) {
+      console.error(e);
+    }
+    if (bytes) return openBytes(bytes, card.name);
+    dialog('Impossible d’ouvrir cette carte', h('p', {}, 'Son fichier n’est plus dans Sonde. Ouvre-le à nouveau depuis ton ordinateur.'), [{ label: 'Fermer', main: true }]);
+  }
+
+  function editCard(card) {
+    const all = (key, more) => [...new Set([...shelf.cards.map((c) => c[key]), ...more])].filter(Boolean).sort((a, b) => a.localeCompare(b, 'fr'));
+    const field = (label, key, more) => {
+      const input = h('input', { value: card[key] || '', autocomplete: 'off', spellcheck: false });
+      if (more) input.setAttribute('list', 'choix-' + key);
+      return [input, h('label', { class: 'field' }, label, input, more && h('datalist', { id: 'choix-' + key }, all(key, more).map((v) => h('option', { value: v }))))];
+    };
+    const [title, titleLine] = field('Nom', 'title');
+    const [brand, brandLine] = field('Marque', 'brand', ['Apple', 'Samsung', 'Sony', 'Nintendo', 'Microsoft', 'Dell', 'HP', 'Lenovo', 'Asus', 'Acer']);
+    const [kind, kindLine] = field('Catégorie', 'kind', ['iMac', 'MacBook Air', 'MacBook Pro', 'Mac mini', 'iPhone', 'iPad', 'PC portables', 'Téléphones', 'PlayStation', 'Xbox', 'Switch', 'Cartes graphiques']);
+    dialog('Ranger cette carte', h('div', {}, titleLine, brandLine, kindLine, h('p', { class: 'quiet' }, 'Fichier : ' + card.name), card.plan && h('p', { class: 'quiet' }, 'Schéma : ' + card.plan)), [
+      { label: 'Retirer de mes cartes', run: () => { setTimeout(() => dropCard(card)); } },
+      { label: 'Annuler' },
+      {
+        label: 'Enregistrer', main: true,
+        run: () => {
+          Object.assign(card, { title: title.value.trim() || card.title, brand: brand.value.trim(), kind: kind.value.trim(), edited: true });
+          SondeShelf.put(card).catch(() => notice('Ce changement n’a pas pu être enregistré.'));
+          if (state.board && state.board.id === card.id) nameBoard();
+          renderShelf();
+        },
+      },
+    ]);
+  }
+
+  function dropCard(card) {
+    dialog('Retirer « ' + card.title + ' » ?', h('p', {}, 'La carte disparaît de cette page. Le fichier sur ton ordinateur et tes mesures ne sont pas effacés.'), [
+      { label: 'Annuler' },
+      {
+        label: 'Retirer', main: true,
+        run: () => {
+          shelf.cards = shelf.cards.filter((c) => c !== card);
+          store.set('retirees', [...(store.get('retirees') || []), card.id]);
+          SondeShelf.remove(card.id).catch((e) => console.error(e));
+          renderShelf();
+        },
+      },
+    ]);
+  }
+
+  function showShelf() {
+    saveNow();
+    document.body.classList.add('empty');
+    document.title = 'Mes cartes – Sonde';
+    $('cards').setAttribute('aria-pressed', 'true');
+    renderShelf();
+  }
+  function leaveShelf() {
+    if (!state.board) return;
+    document.body.classList.remove('empty');
+    $('cards').setAttribute('aria-pressed', 'false');
+    $('shelf').hidden = true;
+    nameBoard();
+    resize();
+    refresh();
+  }
+
+  function renderShelf() {
+    const home = document.body.classList.contains('empty');
+    $('shelf').hidden = !home || !shelf.cards.length;
+    if (!home) return;
+    $('shelf-back').hidden = !state.board;
+    $('shelf-note').textContent = shelf.note || 'Pour en ajouter, dépose un ou plusieurs fichiers ici. Tout reste sur cet ordinateur.';
+    const groups = SondeShelf.arrange(shelf.cards, $('shelf-search').value);
+    const one = (card) => h('div', { class: 'board-card' },
+      h('button', { type: 'button', class: 'look', onclick: () => openCard(card), 'aria-label': 'Ouvrir ' + card.title },
+        card.look ? h('img', { src: card.look, alt: '' }) : card.locked ? 'Clé demandée à l’ouverture' : 'Ouvrir'),
+      h('div', { class: 'text' }, h('strong', {}, card.title),
+        h('span', { class: 'quiet' }, [card.number !== card.title && card.number, card.parts && plural(card.parts, 'composant', 'composants'), card.plan && 'schéma associé', !card.number && card.name].filter(Boolean).join(', ')),
+        h('button', { type: 'button', class: 'edit', onclick: () => editCard(card), 'aria-label': 'Ranger ' + card.title }, 'Ranger')));
+    $('shelf-list').replaceChildren(...groups.flatMap((g) => [
+      h('h2', {}, g.brand || 'À classer'),
+      ...g.kinds.flatMap((k) => [k.kind && h('h3', {}, k.kind), !k.kind && g.brand && g.kinds.length > 1 && h('h3', {}, 'Autres'), h('div', { class: 'shelf-grid' }, k.cards.map(one))]),
+    ]).filter(Boolean));
+    if (!groups.length) $('shelf-list').replaceChildren(h('p', { class: 'quiet' }, 'Aucune carte ne correspond à cette recherche.'));
+  }
+
+  // Les fichiers trouvés par Sonde.exe. Un fichier déjà lu ne l'est pas une deuxième fois.
+  async function sweep(found, read) {
+    if (shelf.busy) return;
+    shelf.busy = true;
+    try {
+      shelf.note = await readFound(found, read);
+    } finally {
+      shelf.busy = false;
+      renderShelf();
+    }
+  }
+  async function readFound(found, read) {
+    const seen = store.get('vues') || {};
+    const now = {};
+    let fresh = 0;
+    const plans = found.filter((f) => PDF.test(f.name));
+    found = found.filter((f) => !PDF.test(f.name));
+    for (const [i, f] of found.entries()) {
+      const key = [f.folder, f.name, f.size, f.time].join('|');
+      const id = seen[key];
+      if (id !== undefined && (!id || shelf.cards.some((c) => c.id === id) || (store.get('retirees') || []).includes(id))) {
+        now[key] = id;
+        continue;
+      }
+      shelf.note = `Lecture des fichiers trouvés sur ce PC, ${i + 1} sur ${found.length}.`;
+      if (document.body.classList.contains('empty')) renderShelf();
+      const bytes = await read(f.n);
+      if (!bytes) continue;
+      const before = shelf.cards.length;
+      now[key] = await shelve(bytes, f.name);
+      fresh += shelf.cards.length - before;
+      await new Promise((ok) => setTimeout(ok, 20));
+    }
+    let linked = 0;
+    for (const f of plans) {
+      const key = [SondePlan.VERSION, f.folder, f.name, f.size, f.time].join('|');
+      const cards = shelf.cards.filter((c) => !c.locked && c.planned !== SondePlan.VERSION && SondeShelf.goesWith(f.name, c.name));
+      if (!cards.length || seen[key] === '') {
+        if (key in seen) now[key] = seen[key];
+        continue;
+      }
+      shelf.note = 'Lecture du schéma ' + f.name.replace(/\s+/g, ' ') + '.';
+      if (document.body.classList.contains('empty')) renderShelf();
+      const bytes = await read(f.n);
+      if (!bytes) continue;
+      const done = await linkPlan(bytes, f.name, cards);
+      now[key] = done ? 'schema' : '';
+      linked += done;
+    }
+    store.set('vues', now);
+    return (fresh ? plural(fresh, 'nouvelle carte trouvée', 'nouvelles cartes trouvées') : 'Aucune nouvelle carte') + (linked ? ', ' + plural(linked, 'schéma associé', 'schémas associés') : '') + ' dans Téléchargements, Bureau et Documents.';
+  }
+
   // Change la disposition des faces d'un .pcb, retenue pour cette carte.
   function relayout(change) {
     const { board, data, source } = state;
     data.layout = Object.assign({}, data.layout, change);
     const next = SondeBoard.load(source, board.fileName, keys(), data.layout);
     setBoard(next, board.fileName);
+    joinPlan(next);
     saveNow();
   }
 
@@ -360,12 +727,12 @@
   // --------------------------------------------------------------- dessin
 
   const INK = {
-    T: { mask: '#14443b', body: '#1c5549', edge: '#0b2a24' },
-    B: { mask: '#1c3a58', body: '#274b6e', edge: '#102337' },
-    silk: '#c8dcd4', pwr: '#f0cd74', sig: '#cf9f45', gnd: '#7fa297', nc: '#55796f', hole: '#0c1c18',
+    T: { mask: '#282a29', body: '#383b3a', edge: '#151616' },
+    B: { mask: '#252c34', body: '#333d48', edge: '#13171c' },
+    silk: '#c3c7c5', pwr: '#f0cd74', sig: '#cf9f45', gnd: '#7fa297', nc: '#626967', hole: '#101111',
     lead: '#ff4a3d', far: '#ffb9b2', link: '#ffe9e6', fault: '#ff9d2e', white: '#ffffff', note: '#8ec9ff', dev: '#7dffb0',
   };
-  const FONT = '"DIN Alternate", "Bahnschrift", "Avenir Next Condensed", "Segoe UI", sans-serif';
+  const FONT = '-apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
   const TAU = Math.PI * 2;
 
   let queued = false;
@@ -405,24 +772,44 @@
   }
   const reach = (p) => (p.pad ? Math.max(p.pad.w, p.pad.h) / 2 : p.r);
 
+  // Pendant un déplacement, la vue réaliste simplifie ses ombres. La qualité complète
+  // revient dès que la carte s'arrête.
+  let last = { key: '', at: 0 };
+  let settle = 0;
+  function inMotion() {
+    const { x, y, scale } = state.view;
+    const key = [x, y, scale].join();
+    const now = performance.now();
+    const quick = key !== last.key && now - last.at < 120;
+    last = { key, at: now };
+    clearTimeout(settle);
+    if (quick) settle = setTimeout(paint, 140);
+    return quick;
+  }
+
   function draw() {
     const { board, view, sel } = state;
     if (!board || !width) return;
     if ((window.devicePixelRatio || 1) !== dpr) return resize();
     const m = matrix();
     const px = 1 / view.scale;
-    const ink = INK[view.side];
+    const { real } = state;
+    const ink = real ? SondeReal.INK : INK[view.side];
     ctx.setTransform(sharpX, 0, 0, sharpY, 0, 0);
     ctx.clearRect(0, 0, width, height);
     ctx.setTransform(sharpX * m.a, sharpY * m.b, sharpX * m.c, sharpY * m.d, sharpX * m.e, sharpY * m.f);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    ctx.fillStyle = ink.mask;
-    ctx.fill(state.outlinePath, 'evenodd');
-    ctx.strokeStyle = ink.edge;
-    ctx.lineWidth = Math.max(6, 1.5 * px);
-    ctx.stroke(state.outlinePath);
+    const scene = real && { board, m, px, dpr, scale: view.scale, bit: faceBit(), outline: state.outlinePath, onSide, quick: inMotion() };
+    if (real) SondeReal.board(ctx, scene);
+    else {
+      ctx.fillStyle = ink.mask;
+      ctx.fill(state.outlinePath, 'evenodd');
+      ctx.strokeStyle = ink.edge;
+      ctx.lineWidth = Math.max(6, 1.5 * px);
+      ctx.stroke(state.outlinePath);
+    }
     if (board.outlineGuessed || board.outlineAdded.length) {
       // Bords que le fichier ne donne pas : en pointillés, pour ne pas les faire passer pour vrais.
       ctx.beginPath();
@@ -473,63 +860,27 @@
     }
 
     const parts = partsHere.filter(onSide);
-    ctx.beginPath();
-    for (const p of parts) trace(p);
-    ctx.fillStyle = ink.body;
-    ctx.fill();
-    ctx.strokeStyle = INK.silk;
-    ctx.globalAlpha = 0.75;
-    ctx.lineWidth = Math.min(3, 1.1 * px);
-    ctx.stroke();
-    // De près, le vrai dessin du fichier (sérigraphie) remplace l'idée du simple cadre.
-    if (view.scale > 0.12) {
-      ctx.beginPath();
-      for (const p of parts) {
-        const b = p.body;
-        if (!b || p.real === null || b.length > 2400) continue;
-        for (let i = 0; i + 3 < b.length; i += 4) {
-          ctx.moveTo(b[i], b[i + 1]);
-          ctx.lineTo(b[i + 2], b[i + 3]);
-        }
-      }
-      ctx.globalAlpha = 0.5;
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-
     const pins = pinsHere.filter(onSide);
-    for (const kind of ['nc', 'gnd', 'sig', 'pwr']) {
-      ctx.beginPath();
-      for (const p of pins) if (p.net.kind === kind) dot(p);
-      ctx.fillStyle = INK[kind];
-      ctx.fill();
+    // En vue réaliste, les couleurs électriques ne reviennent sur les broches que de près.
+    const tint = real ? SondeReal.xray(state.board, view.scale) : 1;
+    if (real) {
+      Object.assign(scene, { parts, pins, dot });
+      SondeReal.pads(ctx, scene);
+      holes();
+      SondeReal.bodies(ctx, scene);
+    } else drawBodies();
+
+    if (tint > 0) {
+      ctx.globalAlpha = tint;
+      for (const kind of ['nc', 'gnd', 'sig', 'pwr']) {
+        ctx.beginPath();
+        for (const p of pins) if (p.net.kind === kind) dot(p);
+        ctx.fillStyle = INK[kind];
+        ctx.fill();
+      }
+      holes();
+      ctx.globalAlpha = 1;
     }
-    const holes = () => {
-      // Une broche traversante se reconnaît à son trou. De près, le trou devient un
-      // cercle au bord : le numéro et le nom de la ligne restent lisibles.
-      ctx.beginPath();
-      const near = [];
-      for (const p of pins) {
-        const r = p.r * view.scale;
-        if (p.side !== 'O' || r < 4) continue;
-        if (r >= 8) near.push(p);
-        else {
-          ctx.moveTo(p.x + p.r * 0.5, p.y);
-          ctx.arc(p.x, p.y, p.r * 0.5, 0, TAU);
-        }
-      }
-      ctx.fillStyle = INK.hole;
-      ctx.fill();
-      ctx.beginPath();
-      for (const p of near) {
-        ctx.moveTo(p.x + p.r * 0.84, p.y);
-        ctx.arc(p.x, p.y, p.r * 0.84, 0, TAU);
-      }
-      ctx.strokeStyle = INK.hole;
-      ctx.lineWidth = 1.5 * px;
-      ctx.stroke();
-    };
-    holes();
 
     if (state.marks.vias && view.scale > 0.08) {
       ctx.beginPath();
@@ -559,7 +910,7 @@
 
     if (sel.net) {
       drawNet(sel.net, sel.pin, { px, ink, seen, trace });
-      holes();
+      if (tint > 0.5) holes();
     }
     if (sel.part && (onSide(sel.part) || state.ghost)) {
       ctx.beginPath();
@@ -570,6 +921,7 @@
       ctx.stroke();
       ctx.setLineDash([]);
     }
+    atelier.drawBoard(ctx, px);
     const hov = state.hover;
     if (hov) {
       ctx.beginPath();
@@ -583,8 +935,60 @@
     ctx.setTransform(sharpX, 0, 0, sharpY, 0, 0);
     drawLabels(m, parts, pins, ink);
     drawNotes(m);
+    atelier.drawProbes(ctx, m);
     if (state.dev) drawDev(m, pins);
     drawMap(vx0, vy0, vx1, vy1);
+
+    function drawBodies() {
+      ctx.beginPath();
+      for (const p of parts) trace(p);
+      ctx.fillStyle = ink.body;
+      ctx.fill();
+      ctx.strokeStyle = INK.silk;
+      ctx.globalAlpha = 0.75;
+      ctx.lineWidth = Math.min(3, 1.1 * px);
+      ctx.stroke();
+      // De près, le vrai dessin du fichier (sérigraphie) remplace l'idée du simple cadre.
+      if (view.scale > 0.12) {
+        ctx.beginPath();
+        for (const p of parts) {
+          const b = p.body;
+          if (!b || p.real === null || b.length > 2400) continue;
+          for (let i = 0; i + 3 < b.length; i += 4) {
+            ctx.moveTo(b[i], b[i + 1]);
+            ctx.lineTo(b[i + 2], b[i + 3]);
+          }
+        }
+        ctx.globalAlpha = 0.5;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    function holes() {
+      // Une broche traversante se reconnaît à son trou. De près, le trou devient un
+      // cercle au bord : le numéro et le nom de la ligne restent lisibles.
+      ctx.beginPath();
+      const near = [];
+      for (const p of pins) {
+        const r = p.r * view.scale;
+        if (p.side !== 'O' || r < 4) continue;
+        if (r >= 8) near.push(p);
+        else {
+          ctx.moveTo(p.x + p.r * 0.5, p.y);
+          ctx.arc(p.x, p.y, p.r * 0.5, 0, TAU);
+        }
+      }
+      ctx.fillStyle = INK.hole;
+      ctx.fill();
+      ctx.beginPath();
+      for (const p of near) {
+        ctx.moveTo(p.x + p.r * 0.84, p.y);
+        ctx.arc(p.x, p.y, p.r * 0.84, 0, TAU);
+      }
+      ctx.strokeStyle = INK.hole;
+      ctx.lineWidth = 1.5 * px;
+      ctx.stroke();
+    }
   }
 
   // Un via se voit sur une face s'il y débouche. Dessiné en anneau : ce n'est pas une broche.
@@ -732,6 +1136,7 @@
       for (const p of pins) {
         const r = p.r * view.scale;
         if (r < 8 || ++n > 2500) continue;
+        if (state.real && SondeReal.hidden(state.board, p, view.scale)) continue;
         const [x, y] = toScreen(m, p.x + (p.pad ? p.pad.dx : 0), p.y + (p.pad ? p.pad.dy : 0));
         // Place disponible en largeur, selon le sens de la pastille à l'écran.
         let half = r;
@@ -756,13 +1161,16 @@
     }
 
     if (state.marks.names) for (const part of parts) {
-      const c = part.label.map(([x, y]) => toScreen(m, x, y));
+      const c = ((state.real && SondeReal.face(state.board, part)) || part.label).map(([x, y]) => toScreen(m, x, y));
       const w = Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]);
       const hh = Math.hypot(c[2][0] - c[1][0], c[2][1] - c[1][1]);
-      const long = Math.max(w, hh);
+      // Sur un processeur, le texte tient sur la puce polie, pas sur son support.
+      const long = Math.max(w, hh) * (state.real ? SondeReal.room(state.board, part) : 1);
       const short = Math.min(w, hh);
-      const size = Math.min(short * 0.62, (long * 0.92) / (part.name.length * 0.58), 26);
+      // Gravé petit, comme sur une vraie puce : le nom ne remplit pas le boîtier.
+      const size = Math.min(short * 0.6, (long * 0.86) / (part.name.length * 0.6), Math.max(11, Math.min(18, short * 0.2)));
       if (size < 7) continue;
+      if (state.real && part !== sel.part && SondeReal.tiny(state.board, part) && SondeReal.xray(state.board, view.scale) < 0.5) continue;
       const x = (c[0][0] + c[2][0]) / 2;
       const y = (c[0][1] + c[2][1]) / 2;
       const side = w >= hh ? [c[0], c[1]] : [c[1], c[2]];
@@ -774,7 +1182,7 @@
       // De près, les broches portent leurs propres textes : si le nom les recouvre, il passe
       // au-dessus du composant, sans sortir de l'écran.
       const pinPx = part.pins[0].r * view.scale;
-      if (pinPx > 8) {
+      if (pinPx > 8 && !(state.real && part.pins.every((p) => SondeReal.hidden(state.board, p, view.scale)))) {
         const half = Math.max(size, part.name.length * size * 0.3);
         const covers = part.pins.some((p) => {
           const [px_, py_] = toScreen(m, p.x, p.y);
@@ -799,17 +1207,24 @@
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(angle);
+      const etched = state.real && SondeReal.marking(state.board, part, view.scale);
       ctx.strokeStyle = ink.edge;
-      ctx.fillStyle = '#f4faf7';
+      ctx.fillStyle = etched || '#f4faf7';
       const value = size > 9 && short > size * 2.3 ? valueOf(part) : '';
       const line = (text, dy, s) => {
-        ctx.font = `600 ${s}px ${FONT}`;
+        if (SondeStrokes.knows(text)) {
+          SondeStrokes.write(ctx, text, 0, dy, s, ctx.fillStyle, etched ? '' : ink.edge);
+          return;
+        }
+        ctx.font = `500 ${s}px ${FONT}`;
         ctx.lineWidth = Math.max(2, s * 0.22);
-        ctx.strokeText(text, 0, dy);
+        if (!etched) ctx.strokeText(text, 0, dy);
         ctx.fillText(text, 0, dy);
       };
-      const small = Math.min(size * 0.72, (long * 0.92) / (value.length * 0.52));
-      const core = part.core ? part.core.r * view.scale : 0;
+      // Le texte reste droit quand le boîtier est assez haut : c'est alors sa largeur qui compte.
+      const room = angle === 0 && Math.abs(side[1][0] - side[0][0]) < Math.abs(side[1][1] - side[0][1]) ? short : long;
+      const small = Math.min(size * 0.8, (room * 0.86) / (value.length * 0.58));
+      const core = part.core && !(state.real && SondeReal.xray(state.board, view.scale) < 0.5) ? part.core.r * view.scale : 0;
       if (core > 8) {
         line(part.name, -core - size * 0.75, size);
         if (value) line(value, core + size * 0.75, small);
@@ -903,14 +1318,14 @@
     const v = mapView();
     const m = SondeGeo.matrix(v, 180, 130);
     const c = map.getContext('2d');
-    const key = [state.board.id, layoutKey(), v.rot, v.side, dpr].join();
+    const key = [state.board.id, layoutKey(), v.rot, v.side, dpr, state.real].join();
     if (thumb.key !== key) {
       const image = document.createElement('canvas');
       image.width = map.width = 180 * dpr;
       image.height = map.height = 130 * dpr;
       const t = image.getContext('2d');
       t.setTransform(dpr * m.a, dpr * m.b, dpr * m.c, dpr * m.d, dpr * m.e, dpr * m.f);
-      t.fillStyle = INK[v.side].mask;
+      t.fillStyle = state.real ? SondeReal.INK.mask : INK[v.side].mask;
       t.fill(state.outlinePath, 'evenodd');
       t.beginPath();
       for (const p of state.board.parts) {
@@ -1016,6 +1431,7 @@
     if (!was || e.type !== 'pointerup' || moved >= 4 || fingers.size) return;
     if (state.placing) return placeNote(...at(e));
     const found = hit(...at(e), e.pointerType === 'touch' ? 12 : 3);
+    if (atelier.isOpen()) return atelier.click(found, toWorld(...at(e)));
     if (found) select({ pin: found.pin, part: found.part, net: found.pin ? found.pin.net : null }, true);
     else select({}, true);
   };
@@ -1060,6 +1476,8 @@
       lines.push(h('b', {}, pinTitle(pin)), h('div', {}, pin.net.name));
       const d = pin.diode || pin.net.diode;
       const mine = netData(pin.net).d;
+      const live = atelier.tip(pin);
+      if (live) lines.push(h('div', {}, live));
       if (d) lines.push(h('div', {}, 'Diode de référence : ' + d));
       if (mine && mine.m) lines.push(h('div', {}, 'Diode mesurée : ' + showValue(readValue(mine.m, 'd'), 'd')));
     } else lines.push(h('b', {}, part.name), h('div', {}, valueOf(part) || part.desc || plural(part.pins.length, 'broche', 'broches')));
@@ -1120,7 +1538,8 @@
     refresh();
   }
   const toPart = (part) => select({ part });
-  const toNet = (net) => select({ net });
+  // Multimètre ouvert : choisir une ligne y pose les pointes.
+  const toNet = (net) => (state.panel === 'meter' ? atelier.aim(net) : select({ net }));
   const toPin = (pin) => select({ pin, part: pin.part, net: pin.net });
   function goBack() {
     const last = state.back.pop();
@@ -1137,6 +1556,7 @@
     $('ghost').setAttribute('aria-pressed', String(state.ghost));
     $('links').setAttribute('aria-pressed', String(state.links));
     $('dev').hidden = !state.dev;
+    for (const id of ['meter', 'fault']) $(id).setAttribute('aria-pressed', String(state.panel === id));
     renderLegend();
     renderList();
     renderInspector();
@@ -1147,6 +1567,12 @@
   function renderLegend() {
     const box = $('legend');
     const { net, pin } = state.sel;
+    const live = atelier.legend();
+    if (live) {
+      box.hidden = false;
+      box.replaceChildren(...live);
+      return;
+    }
     box.hidden = !net;
     if (!net) return;
     const key = (cls, ...text) => h('span', { class: 'key' }, h('i', { class: cls }), ...text);
@@ -1261,6 +1687,8 @@
   }
 
   const sideName = (s) => (state.board.flat ? '' : { T: 'dessus', B: 'dessous', O: 'traversant' }[s]);
+  // Ce que Sonde sait de la ligne pour juger ses mesures.
+  const typeName = (net) => (net.kind === 'pwr' && net.rule === 'core' ? 'Alimentation de processeur' : kindName[net.kind]);
   const kindName = { pwr: 'Alimentation', gnd: 'Masse', sig: 'Signal', nc: 'Broches sans connexion' };
 
   function renderInspector() {
@@ -1269,14 +1697,18 @@
     const back = h('button', { type: 'button', disabled: !state.back.length, title: 'Sélection et vue précédentes (Retour arrière)', onclick: goBack }, 'Retour');
     const top = h('div', { class: 'top-row' }, back,
       net && part && h('button', { type: 'button', onclick: () => toPart(part) }, 'Voir ' + part.name),
-      net ? star('net', net.name) : part && star('part', part.name));
-    const views = state.panel === 'check' ? checkView()
+      net ? star('net', net.name) : part && star('part', part.name),
+      net && net.kind !== 'nc' && h('button', { type: 'button', title: 'Poser les pointes du multimètre sur cette ligne', onclick: () => atelier.open('meter') }, 'Mesurer'));
+    // Les outils gardent leur place : refaire leur contenu ne doit pas remonter en haut de la page.
+    const stay = atelier.isOpen() && box.dataset.panel === state.panel ? box.scrollTop : 0;
+    box.dataset.panel = state.panel;
+    const views = state.panel === 'check' ? checkView() : atelier.isOpen() ? atelier.view()
       : net ? [top, ...netView(net, pin)]
         : part ? [top, ...partView(part)]
           : [state.back.length > 0 && h('div', { class: 'top-row' }, back), ...summary()];
     if (state.dev && (part || pin) && !state.panel) views.push(...devView(part, pin));
     box.replaceChildren(...views.filter(Boolean));
-    box.scrollTop = 0;
+    box.scrollTop = stay;
   }
 
   // Favoris : enregistrés avec la carte, retrouvés dans la vue d'ensemble.
@@ -1298,6 +1730,18 @@
   const report = () => state.report || (state.report = SondeCheck.run(state.board));
   const verdictOf = (r) => (r.bad ? [`${plural(r.bad, 'anomalie grave', 'anomalies graves')}${r.warn ? ` et ${plural(r.warn, 'point à regarder', 'points à regarder')}` : ''}.`, 'bad']
     : r.warn ? [`${plural(r.warn, 'point', 'points')} à regarder, rien de grave.`, 'warn'] : ['Aucune anomalie.', 'ok']);
+
+  // En une phrase : combien de pièces le schéma prouve, et combien restent à regarder.
+  function lookView() {
+    const { board } = state;
+    if (!board.planned) return null;
+    const count = { like: 0, doubt: 0 };
+    for (const p of board.parts) { const why = SondePlan.proof(p); if (why === 'like') count.like++; else if (!['', 'plan', 'file'].includes(why)) count.doubt++; }
+    const read = board.parts.filter((p) => p.spec && p.spec.page).length;
+    return h('p', { class: 'quiet' }, `Schéma : ${plural(read, 'composant lu', 'composants lus')} sur ${board.parts.length.toLocaleString('fr')}`
+      + (count.like ? `, ${plural(count.like, 'taille déduite', 'tailles déduites')} de pièces identiques` : '')
+      + (count.doubt ? `, ${plural(count.doubt, 'pièce', 'pièces')} à vérifier.` : ', aucune pièce à vérifier.'));
+  }
 
   function checkView() {
     const r = report();
@@ -1347,7 +1791,7 @@
       row('Erreur aller-retour', Math.hypot(wx - pin.x, wy - pin.y).toExponential(1) + ' mil');
       row('Face', { T: 'dessus', B: 'dessous', O: 'traversante' }[pin.side]);
       row('Pastille', pin.pad ? `${pin.pad.round ? 'ronde' : 'rectangulaire'}, ${f(pin.pad.w)} × ${f(pin.pad.h)} mils, ${f((pin.pad.rot * 180) / Math.PI)}°` : `rayon ${f(pin.r)} mils, ${pin.guessed ? 'estimé' : 'lu dans le fichier'}`);
-      row('Ligne', `${pin.net.name} (${pin.net.kind}), ${pin.net.pins.length} broches, ${pin.net.traces.length / 6} segments, ${pin.net.vias.length / 3} vias`);
+      row('Ligne', `${pin.net.name} (${pin.net.kind}), ${pin.net.pins.length} broches, jugée « ${pin.net.rule} », ${pin.net.traces.length / 6} segments, ${pin.net.vias.length / 3} vias`);
     }
     if (part) {
       row('Composant', `${part.name}, face ${part.side}, ${part.mount === 'th' ? 'traversant' : 'posé en surface'}`);
@@ -1358,6 +1802,13 @@
   }
 
   // Réglages d'affichage, dans la barre du haut.
+  function setReal(on) {
+    state.real = on;
+    store.set('aspect', on ? 'real' : 'plan');
+    $('stage').classList.toggle('real', on);
+    refresh();
+  }
+
   function displayMenu() {
     const box = $('display');
     if (!box.hidden) {
@@ -1368,6 +1819,9 @@
     for (const p of state.board.parts) count.set(SondeBoard.family(p), (count.get(SondeBoard.family(p)) || 0) + 1);
     const check = (label, on, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => { set(e.target.checked); state.hover = null; paint(); } }), label);
     box.replaceChildren(...[
+      h('h3', {}, 'Aspect'),
+      ...[[true, 'Réaliste, comme une photo'], [false, 'Schéma en couleurs']].map(([on, label]) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'aspect', checked: state.real === on, onchange: () => setReal(on) }), label)),
+      h('p', { class: 'quiet' }, 'Positions, tailles et pistes viennent du fichier. Matières et couleurs sont déduites du type de composant.'),
       h('h3', {}, 'Composants'),
       ...Object.entries(SondeBoard.FAMILIES).filter(([k]) => count.get(k)).map(([k, [label]]) => check(`${label} (${count.get(k).toLocaleString('fr')})`, !state.hidden.has(k), (on) => { state.hidden[on ? 'delete' : 'add'](k); })),
       h('h3', {}, 'Repères'),
@@ -1391,23 +1845,29 @@
       b.foldable && h('div', { class: 'top-row' },
         h('button', { type: 'button', onclick: () => relayout({ flat: !b.flat }) }, b.flat ? 'Replier les faces' : 'Mettre à plat'),
         !b.flat && h('button', { type: 'button', 'aria-pressed': String(b.swapped), title: 'Si le dessus et le dessous sont inversés', onclick: () => relayout({ swap: !b.swapped }) }, 'Échanger les faces')),
+      b.guessed && h('label', { class: 'field' }, 'Format inconnu : unité à changer si les dimensions sont fausses',
+        h('select', { onchange: (e) => relayout({ unit: e.target.value }) }, SondeGuess.UNITS.map((u) => h('option', { value: u.name, selected: u.name === b.guessed }, u.name)))),
       h('p', {}, 'Clique sur une broche pour voir où va sa ligne, ou sur un composant pour voir ses broches.'),
       h('h3', {}, 'Vérification du fichier'),
       (() => { const [text, cls] = verdictOf(report()); return h('p', { class: 'verdict ' + cls }, text); })(),
+      lookView(),
       h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: () => { state.panel = 'check'; refresh(); } }, 'Voir le rapport')),
       ...starred(), ...spots(),
-      h('h3', {}, 'Couleurs des broches'),
+      fold('Couleurs des broches',
       h('ul', { class: 'legend' }, [[INK.pwr, 'Alimentation'], [INK.sig, 'Signal'], [INK.gnd, 'Masse'], [INK.nc, 'Non connectée'], [INK.lead, 'Ligne choisie'], [INK.fault, 'Mesure en écart (cercle)']].map(([c, text]) => h('li', {}, h('i', { style: 'background:' + c }), text))),
-      h('h3', {}, 'Raccourcis'),
-      h('dl', { class: 'keys' }, [['F', 'chercher'], ['Espace', 'changer de face'], ['R', 'pivoter'], ['0', 'voir toute la carte'], ['Échap', 'tout désélectionner'], ['Retour arrière', 'sélection et vue précédentes'], ['D', 'mode développeur']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
-      h('h3', {}, 'Fichiers chiffrés'),
+      ), fold('Raccourcis',
+      h('dl', { class: 'keys' }, [['F', 'chercher'], ['Espace', 'changer de face'], ['R', 'pivoter'], ['0', 'voir toute la carte'], ['V', 'vue réaliste ou schéma'], ['M', 'multimètre'], ['P', 'diagnostic'], ['Échap', 'tout désélectionner'], ['Retour arrière', 'sélection et vue précédentes'], ['D', 'mode développeur']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+      ), fold('Fichiers chiffrés',
       h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: () => askKey('xzz', false) }, 'Clé .pcb'), h('button', { type: 'button', onclick: () => askKey('fz', false) }, 'Clé .fz')),
-      h('h3', {}, 'Réglages avancés'),
+      ), fold('Réglages avancés',
       h('div', { class: 'top-row' },
         h('button', { type: 'button', 'aria-pressed': String(b.turned), title: 'Si les puces sont numérotées à l’envers', onclick: () => relayout({ turn: !(state.data.layout && state.data.layout.turn) }) }, 'Retourner en miroir'),
         h('button', { type: 'button', 'aria-pressed': String(state.dev), onclick: toggleDev }, 'Mode développeur')),
+      ),
     ].filter(Boolean);
   }
+  // Rubrique repliée : utile de temps en temps, pas à chaque regard.
+  const fold = (title, ...inside) => h('details', { class: 'fold' }, h('summary', {}, title), inside);
   function toggleDev() {
     state.dev = !state.dev;
     refresh();
@@ -1428,9 +1888,20 @@
       h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: () => { state.placing = true; document.body.classList.add('placing'); notice('Clique à l’endroit de la carte où poser la note.'); } }, 'Poser une note'))].filter(Boolean);
   }
 
+  // D'où vient l'aspect d'une pièce, pour savoir s'il faut la vérifier.
+  function proofText(part) {
+    const spec = part.spec || {};
+    const page = spec.page ? `Page ${spec.page} du schéma. ` : '';
+    const why = SondePlan.proof(part);
+    if (why === 'like') return page + `Taille déduite de ${spec.like.toLocaleString('fr')} pièces de même empreinte.`;
+    if (why === 'plan') return page + 'Taille donnée par le schéma.';
+    return (page + (['', 'file'].includes(why) ? '' : 'À vérifier : ' + why + '.')).trim();
+  }
+
   function partView(part) {
     const diodes = part.pins.some((p) => p.diode);
-    const about = [part.pkg || part.desc, plural(part.pins.length, 'broche', 'broches'), sideName(part.side)].filter(Boolean).join(', ');
+    const spec = part.spec || {};
+    const about = [part.pkg || part.desc || spec.box, spec.type, plural(part.pins.length, 'broche', 'broches'), sideName(part.side)].filter(Boolean).join(', ');
     const rows = part.pins.map((p) => {
       const v = state.flagged.get(p.net);
       return h('tr', {}, h('td', {}, link(p.num || '#' + p.order, () => toPin(p))),
@@ -1440,6 +1911,9 @@
     return [
       h('h2', {}, part.name),
       h('p', { class: 'quiet' }, about),
+      part.absent && h('p', {}, `Non montée d’après ${part.unfit ? 'le fichier de la carte' : 'le schéma'} : son emplacement reste vide.`),
+      state.board.planned && proofText(part) && h('p', { class: 'quiet' }, proofText(part)),
+      spec.option && !part.absent && h('p', { class: 'quiet' }, 'Montée selon la version de la carte : ' + spec.option + '.'),
       h('label', { class: 'field' }, 'Valeur', h('input', { value: valueOf(part), placeholder: 'Absente du fichier, à compléter', onchange: (e) => { const t = e.target.value.trim(); edit('parts', part.name, (d) => { d.value = t === part.value ? '' : t; }); renderList(); } })),
       h('label', { class: 'field' }, 'Note', h('textarea', { rows: 2, value: partData(part).note || '', oninput: (e) => edit('parts', part.name, (d) => { d.note = e.target.value; }) })),
       h('h3', {}, 'Broches'),
@@ -1475,8 +1949,9 @@
         h('p', { class: 'quiet' }, `La carte compte ${plural(net.pins.length, 'broche', 'broches')} dans ce cas. Elles ne sont pas reliées entre elles.`));
     }
     out.push(h('h2', {}, net.name),
-      h('p', { class: 'quiet' }, [kindName[net.kind], plural(net.pins.length, 'broche', 'broches'), tests.length && plural(tests.length, 'point de test', 'points de test'), ].filter(Boolean).join(', ')),
+      h('p', { class: 'quiet' }, [typeName(net), plural(net.pins.length, 'broche', 'broches'), tests.length && plural(tests.length, 'point de test', 'points de test'), ].filter(Boolean).join(', ')),
       net.kind === 'nc' && h('p', {}, 'Ces broches ne sont pas reliées entre elles.'),
+      net.like && h('p', { class: 'quiet' }, 'Mesures jugées comme ', link(net.like.net.name, () => toNet(net.like.net)), `, de l’autre côté de ${net.like.part.name}.`),
       net.about && h('p', {}, net.about));
     if (net.kind !== 'nc') out.push(meter(net), h('label', { class: 'field' }, 'Note', h('textarea', { rows: 2, value: netData(net).note || '', oninput: (e) => { edit('nets', net.name, (d) => { d.note = e.target.value; }); if (state.tab === 'measures') renderList(); } })));
     if (tests.length) {
@@ -1494,10 +1969,13 @@
       const rule = MODES[mode];
       const saved = netData(net)[mode] || {};
       const verdict = h('p', { class: 'verdict', role: 'status' });
+      const hint = h('p', { class: 'advice', role: 'status', hidden: true });
       const update = () => {
-        const v = judge(entryOf(net, mode), mode, net.kind);
+        const v = judge(entryOf(net, mode), mode, net.rule);
         verdict.textContent = v.text;
         verdict.dataset.state = v.state;
+        hint.textContent = v.hint || '';
+        hint.hidden = !v.hint;
         if (state.tab === 'measures') renderList();
       };
       const set = (key) => (e) => {
@@ -1517,7 +1995,7 @@
         h('div', { class: 'lcd' },
           h('label', { class: 'big' }, h('span', {}, 'Mesure'), h('input', { value: saved.m || '', placeholder: '–', autocomplete: 'off', oninput: set('m'), onchange: tidy('m') }), h('em', {}, rule.unit)),
           h('label', { class: 'small' }, h('span', {}, 'Référence'), h('input', { value: saved.r || '', placeholder: fromFile ? fromFile + ' (fichier)' : '–', autocomplete: 'off', title: 'Valeur relevée sur une carte saine', oninput: set('r'), onchange: tidy('r') }), h('em', {}, rule.unit)),
-          verdict));
+          verdict, hint));
       update();
     };
     fill();
@@ -1550,7 +2028,7 @@
       for (const [mode, rule] of Object.entries(MODES)) {
         if (!d[mode]) continue;
         const e = entryOf(net, mode);
-        rows.push([net.name, rule.label, showValue(readValue(e.r, mode), mode), showValue(readValue(e.m, mode), mode), judge(e, mode, net.kind).text, first ? d.note : '']);
+        rows.push([net.name, rule.label, showValue(readValue(e.r, mode), mode), showValue(readValue(e.m, mode), mode), judge(e, mode, net.rule).text, first ? d.note : '']);
         first = false;
       }
       if (first) rows.push([net.name, '', '', '', '', d.note]);
@@ -1586,6 +2064,7 @@
         }
       }
       reflag();
+      atelier.reset();
       save();
       setTab('measures');
       refresh();
@@ -1607,6 +2086,7 @@
       state.data.parts[name] = Object.assign({}, state.data.parts[name], { value });
       n++;
     }
+    atelier.reset();
     save();
     refresh();
     notice(n ? plural(n, 'valeur importée', 'valeurs importées') + '.' : 'Aucun repère de ce tableau ne correspond à la carte. Il faut une colonne repère et une colonne valeur.', !n);
@@ -1633,14 +2113,21 @@
     paint();
   }
 
+  // Le multimètre et le diagnostic empruntent à la page ce dont ils ont besoin.
+  const atelier = SondeAtelier({ state, h, $, plural, show, toScreen, refresh, save, edit, entryOf, valueOf, notice, pick, onSide, link, seeNet: (net) => select({ net }) });
+
+  $('cards').onclick = () => (document.body.classList.contains('empty') ? leaveShelf() : showShelf());
+  $('shelf-back').onclick = leaveShelf;
+  $('shelf-search').oninput = renderShelf;
   $('open').onclick = $('open2').onclick = () => pick('', openFiles, true);
-  $('demo').onclick = () => openBytes(new TextEncoder().encode(SondeDemo.file()), 'Console de démonstration.cad', JSON.parse(JSON.stringify(SondeDemo.measures)));
   $('sides').onclick = (e) => e.target.dataset.side && flip(e.target.dataset.side);
   $('rotate').onclick = rotate;
   $('find').onclick = () => { document.body.classList.add('searching'); $('search').select(); };
   $('find-close').onclick = () => document.body.classList.remove('searching');
   $('fit').onclick = fit;
   $('show').onclick = displayMenu;
+  $('meter').onclick = () => atelier.open('meter');
+  $('fault').onclick = () => atelier.open('fault');
   canvas.addEventListener('pointerdown', () => { $('display').hidden = true; });
   $('ghost').onclick = () => { state.ghost = !state.ghost; refresh(); };
   $('links').onclick = () => { state.links = !state.links; refresh(); };
@@ -1663,7 +2150,7 @@
   };
 
   addEventListener('keydown', (e) => {
-    if (!state.board || $('dialog').open) return;
+    if (!state.board || $('dialog').open || document.body.classList.contains('empty')) return;
     const typing = /^(INPUT|TEXTAREA)$/.test(e.target.tagName);
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
@@ -1691,7 +2178,10 @@
     } else if (e.key === 'f' || e.key === 'F' || e.key === '/') $('search').select();
     else if (e.key === ' ') flip();
     else if (e.key === 'r' || e.key === 'R') rotate();
+    else if (e.key === 'v' || e.key === 'V') setReal(!state.real);
     else if (e.key === 'd' || e.key === 'D') toggleDev();
+    else if (e.key === 'm' || e.key === 'M') atelier.open('meter');
+    else if (e.key === 'p' || e.key === 'P') atelier.open('fault');
     else if (e.key === '0') fit();
     else if (e.key === '+' || e.key === '=') zoomAt(width / 2, height / 2, 1.35);
     else if (e.key === '-') zoomAt(width / 2, height / 2, 1 / 1.35);
@@ -1710,5 +2200,55 @@
     document.body.classList.remove('dropping');
     if (e.dataTransfer.files[0]) openFiles(e.dataTransfer.files);
   });
+
+  // Dans Sonde.exe, la fenêtre transmet les fichiers déposés sur l'icône du programme, et la
+  // liste des cartes trouvées sur le PC. La page ne peut demander que les fichiers de cette liste.
+  const host = window.chrome && window.chrome.webview;
+  const unpack = (data) => {
+    const text = atob(data);
+    const out = new Uint8Array(text.length);
+    for (let i = 0; i < out.length; i++) out[i] = text.charCodeAt(i);
+    return out;
+  };
+  const awaited = new Map();
+  if (host) {
+    host.addEventListener('message', ({ data }) => {
+      if (Array.isArray(data)) openFiles(data.map((f) => new File([unpack(f.data)], f.name)));
+      else if (data.found) {
+        ready.then(() => sweep(data.found, (n) => new Promise((ok) => {
+          awaited.set(n, ok);
+          host.postMessage('sonde:lire:' + n);
+        }))).catch((e) => console.error(e));
+      } else if (awaited.has(data.n)) {
+        awaited.get(data.n)(data.data === null ? null : unpack(data.data));
+        awaited.delete(data.n);
+      }
+    });
+    $('shelf-auto-line').hidden = false;
+    $('shelf-auto').checked = store.get('chercher') !== false;
+    $('shelf-auto').onchange = (e) => {
+      store.set('chercher', e.target.checked);
+    };
+    $('shelf-again').hidden = false;
+    $('shelf-again').onclick = () => host.postMessage('sonde:chercher');
+  }
+  const ready = SondeShelf.list().then((cards) => {
+    const early = new Set(shelf.cards.map((c) => c.id));
+    // Une version plus récente de Sonde peut connaître un modèle de plus ; ce qui est rangé à la main reste.
+    for (const c of cards) if (!c.edited) Object.assign(c, SondeShelf.describe(c.name));
+    shelf.cards.push(...cards.filter((c) => !early.has(c.id)));
+    if (state.board) nameBoard();
+  }).catch((e) => console.error(e)).then(() => {
+    if (!state.board) $('cards').setAttribute('aria-pressed', 'true');
+    renderShelf();
+  });
+  if (host) {
+    ready.then(() => {
+      host.postMessage('sonde:pret');
+      if (store.get('chercher') !== false) host.postMessage('sonde:chercher');
+    });
+  }
+  state.real = store.get('aspect') !== 'plan';
+  $('stage').classList.toggle('real', state.real);
   new ResizeObserver(resize).observe($('stage'));
 })();
