@@ -80,9 +80,11 @@ Les prochains chantiers : comparer les valeurs à de vraies mesures, lire de vra
 
 ## Installer
 
-**Windows et Mac** : ouvre [`dist/Sonde.html`](dist/Sonde.html), clique sur l'icône de téléchargement, puis ouvre le fichier avec un navigateur récent. Il n'y a rien à installer.
+**Windows** : télécharge `Sonde.exe` dans la [dernière version](../../releases/latest) et double-clique dessus. Il n'y a rien à installer. Le programme n'est pas signé : si Windows affiche un avertissement, clique sur « Informations complémentaires », puis « Exécuter quand même ». Il cherche tout seul les cartes et leurs schémas dans Téléchargements, Bureau et Documents, pour les montrer dans « Mes cartes ». Il les lit sans les modifier, n'ouvre pas tes autres PDF, et une case en bas de la page arrête cette recherche.
 
-**Programme Windows** : `Sonde.exe` n'est pas encore publié. En attendant, il se fabrique avec `windows/build.py` (voir plus bas). Il cherche tout seul les cartes et leurs schémas dans Téléchargements, Bureau et Documents, pour les montrer dans « Mes cartes ». Il les lit sans les modifier, n'ouvre pas tes autres PDF, et une case en bas de la page arrête cette recherche.
+**Mac, ou sans programme** : télécharge `Sonde.html` au même endroit et ouvre-le avec un navigateur récent.
+
+**Mettre à jour** : Sonde ne se connecte jamais à Internet, donc elle ne cherche pas les nouvelles versions. Télécharge la nouvelle et remplace l'ancienne : tes cartes et tes mesures restent.
 
 Sonde n'envoie rien : la page interdit toute connexion. Tes mesures restent dans le navigateur, ou sur ton PC avec `Sonde.exe`. Exporte-les pour les garder ailleurs.
 

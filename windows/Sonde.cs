@@ -23,8 +23,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Sonde")]
 [assembly: AssemblyDescription("Lecteur de boardviews")]
 [assembly: AssemblyCopyright("Licence MIT")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyFileVersion("0.1.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2", FrameworkDisplayName = ".NET Framework 4.7.2")]
 
 static class Program
