@@ -1,0 +1,3183 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Aucune connexion possible : les cartes et les mesures restent sur la machine. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Sonde</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314443b'/%3E%3Cpath d='M7 24 19 12' stroke='%23e5352b' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='22.5' cy='8.5' r='4.5' fill='%23d8b25a'/%3E%3C/svg%3E">
+<style>
+/* L'établi : un tapis antistatique, une carte, et un multimètre à droite. */
+:root {
+  --mat: #b4c2c0;
+  --housing: #f2f4f2;
+  --raised: #ffffff;
+  --ink: #16211f;
+  --soft: #52625e;
+  --line: #cdd6d3;
+  --hover: #e3e9e6;
+  --lead: #d8281f;
+  --meter: #ffc81a;
+  --lcd: #c3cdb0;
+  --lcd-ink: #1a2415;
+  --lcd-soft: #55614a;
+  --ok: #1d7a4c;
+  --bad: #c4310f;
+  --focus: #0b63ce;
+  --label: "DIN Alternate", "Bahnschrift", "Avenir Next Condensed", "Segoe UI", sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --mat: #29332f;
+    --housing: #1c2422;
+    --raised: #27312e;
+    --ink: #e6ecea;
+    --soft: #a0aeaa;
+    --line: #394541;
+    --hover: #303b38;
+    --lead: #ff6a5e;
+    --ok: #63c794;
+    --bad: #ff8a66;
+    --focus: #7db4ff;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--housing);
+  color: var(--ink);
+  font: 14px/1.4 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+button, input, textarea { font: inherit; color: inherit; }
+button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+  padding: 6px 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover { background: var(--hover); }
+button:disabled { opacity: .45; cursor: default; }
+.primary { background: var(--ink); border-color: var(--ink); color: var(--housing); font-weight: 600; }
+.primary:hover { background: var(--soft); border-color: var(--soft); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* Barre du haut */
+.bar { display: flex; align-items: center; gap: 14px; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+.file { min-width: 0; flex: 1; display: grid; line-height: 1.25; }
+.file strong { font: 600 16px/1.2 var(--label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file span { color: var(--soft); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tools { display: flex; gap: 6px; }
+.empty .tools { display: none; }
+#find, #find-close { display: none; }
+.segment { display: flex; }
+.segment button { border-radius: 0; margin-left: -1px; }
+.segment button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.segment button:last-child { border-radius: 0 6px 6px 0; }
+[aria-pressed="true"], [aria-selected="true"] { background: var(--meter); border-color: #c99700; color: #201800; }
+[aria-pressed="true"]:hover, [aria-selected="true"]:hover { background: #ffd75a; }
+
+main { display: grid; grid-template-columns: 264px minmax(0, 1fr) 340px; min-height: 0; }
+.empty main { grid-template-columns: minmax(0, 1fr); }
+.empty .lists, .empty .inspector { display: none; }
+
+/* Listes */
+.lists { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.lists input[type="search"] { margin: 12px 12px 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); min-width: 0; }
+.tabs { display: flex; padding: 0 12px 8px; }
+.tabs button { flex: 1; padding: 5px 4px; border-radius: 0; margin-left: -1px; font-size: 13px; }
+.tabs button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.tabs button:last-child { border-radius: 0 6px 6px 0; }
+.list { flex: 1; overflow-y: auto; border-top: 1px solid var(--line); padding: 4px 0; }
+.item { display: flex; align-items: baseline; gap: 10px; width: 100%; border: 0; border-radius: 0; background: none; padding: 4px 14px; text-align: left; }
+.item b { font: 600 15px/1.35 var(--label); overflow: hidden; text-overflow: ellipsis; }
+.item span { margin-left: auto; color: var(--soft); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+.item.current { background: var(--hover); box-shadow: inset 3px 0 var(--lead); }
+.list-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.list-actions:empty { display: none; }
+.list-actions button { font-size: 13px; }
+.hint { padding: 10px 14px; margin: 0; color: var(--soft); }
+.ok { color: var(--ok) !important; }
+.bad, .warn { color: var(--bad) !important; font-weight: 600; }
+
+/* Carte */
+.stage { position: relative; min-width: 0; min-height: 0; background: var(--mat); overflow: hidden; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+canvas.dragging { cursor: grabbing; }
+canvas.target { cursor: pointer; }
+.empty canvas { display: none; }
+canvas:focus-visible { outline-offset: -2px; }
+.tip { position: absolute; pointer-events: none; max-width: 280px; padding: 6px 10px; border-radius: 6px; background: #101917; color: #eef3f1; font-size: 13px; line-height: 1.35; z-index: 2; }
+.tip b { display: block; font: 600 15px/1.3 var(--label); }
+.notice { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: min(520px, 90%); padding: 9px 14px; border-radius: 6px; background: #101917; color: #eef3f1; z-index: 3; }
+.welcome { display: none; position: absolute; inset: 24px; place-content: center; justify-items: start; gap: 14px; padding: 24px; border: 2px dashed var(--soft); border-radius: 14px; }
+.empty .welcome { display: grid; }
+.welcome > * { width: min(560px, 100%); margin: 0; }
+.welcome h1 { font: 600 clamp(30px, 5vw, 46px)/1.05 var(--label); }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.quiet { color: var(--soft); }
+.empty .quiet { color: var(--ink); opacity: .75; }
+.dropping .stage { box-shadow: inset 0 0 0 4px var(--lead); }
+
+/* Détails */
+.inspector { overflow-y: auto; border-left: 1px solid var(--line); padding: 14px 16px 28px; }
+.inspector h2 { margin: 0; font: 600 25px/1.15 var(--label); overflow-wrap: anywhere; }
+.inspector h3 { margin: 22px 0 6px; font: 600 15px/1.3 var(--label); }
+.inspector p { margin: 3px 0 0; }
+.top-row { display: flex; gap: 6px; margin-bottom: 12px; }
+.top-row button { font-size: 13px; padding: 4px 9px; overflow: hidden; text-overflow: ellipsis; }
+.field { display: grid; gap: 3px; margin-top: 12px; font-size: 13px; color: var(--soft); }
+.field input, .field textarea { color: var(--ink); font-size: 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); padding: 6px 9px; width: 100%; resize: vertical; }
+.rows { width: 100%; border-collapse: collapse; font-size: 13.5px; table-layout: fixed; }
+.rows th { text-align: left; font-weight: 500; color: var(--soft); font-size: 12.5px; padding: 3px 6px 3px 0; }
+.rows td { border-top: 1px solid var(--line); padding: 3px 6px 3px 0; overflow-wrap: anywhere; vertical-align: baseline; }
+.rows tr.current td { background: var(--hover); }
+.rows .num { text-align: right; padding-right: 0; font-variant-numeric: tabular-nums; }
+.link { border: 0; background: none; padding: 2px 0; border-radius: 3px; text-align: left; white-space: normal; overflow-wrap: anywhere; font: 600 14px/1.3 var(--label); color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.link:hover { background: none; text-decoration-color: currentColor; }
+.more { margin-top: 8px; font-size: 13px; }
+.legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.legend li { display: flex; align-items: center; gap: 9px; }
+.legend i { width: 13px; height: 13px; border-radius: 50%; flex: none; box-shadow: 0 0 0 3px #14443b; margin: 3px; }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+.keys dt { font-weight: 600; }
+.keys dd { margin: 0; color: var(--soft); }
+
+/* Le multimètre */
+.meter { margin-top: 16px; padding: 10px; border-radius: 12px; background: #2b3230; }
+.meter .segment button { flex: 1; background: #3b4441; border-color: #1b211f; color: #e8eeec; font-size: 13px; padding: 5px 4px; }
+.meter .segment button:hover { background: #4a5551; }
+.meter .segment button[aria-pressed="true"] { background: var(--meter); color: #201800; }
+.lcd { margin-top: 9px; padding: 9px 12px 10px; border-radius: 6px; background: var(--lcd); color: var(--lcd-ink); box-shadow: inset 0 2px 5px rgb(0 0 0 / .28); }
+.lcd label { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--lcd-soft); }
+.lcd label span { width: 66px; flex: none; }
+.lcd input { flex: 1; min-width: 0; border: 0; border-bottom: 1px solid rgb(26 36 21 / .25); border-radius: 0; background: none; text-align: right; color: var(--lcd-ink); font-family: var(--label); font-variant-numeric: tabular-nums; padding: 0 2px; }
+.lcd input::placeholder { color: rgb(26 36 21 / .38); }
+.lcd input:focus-visible { outline: 0; border-bottom: 2px solid var(--lcd-ink); }
+.lcd .big input { font-size: 42px; line-height: 1.1; }
+.lcd .small { margin-top: 5px; }
+.lcd .small input { font-size: 19px; }
+.lcd em { font: 600 17px var(--label); width: 18px; flex: none; color: var(--lcd-ink); }
+.verdict { min-height: 22px; margin: 8px 0 0 !important; font: 600 16px/1.35 var(--label); }
+.verdict[data-state="bad"], .verdict[data-state="warn"] { color: #8f1d06; }
+
+dialog { width: min(480px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 12px; padding: 20px; background: var(--housing); color: var(--ink); }
+dialog::backdrop { background: rgb(10 18 16 / .5); }
+dialog h2 { margin: 0 0 8px; font: 600 22px/1.2 var(--label); }
+dialog p { margin: 0 0 10px; }
+dialog .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+@media (max-width: 1080px) {
+  main { grid-template-columns: 220px minmax(0, 1fr) 300px; }
+  .bar { flex-wrap: wrap; }
+}
+@media (max-width: 760px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(200px, 1fr) minmax(0, 46%); }
+  .lists { display: none; }
+  #find { display: block; }
+  #find-close { display: block; order: -1; margin: 12px 12px 0; }
+  .searching .lists { display: flex; position: fixed; inset: 0; z-index: 5; background: var(--housing); }
+  .inspector { border-left: 0; border-top: 1px solid var(--line); }
+  .tools { overflow-x: auto; max-width: 100%; }
+  .welcome { inset: 12px; }
+}
+</style>
+</head>
+<body class="empty">
+<header class="bar">
+  <button id="open" class="primary" type="button">Ouvrir un fichier</button>
+  <div class="file"><strong id="file-name">Aucune carte ouverte</strong><span id="file-info"></span></div>
+  <div class="tools" id="tools">
+    <button type="button" id="find">Chercher</button>
+    <div class="segment" id="sides" role="group" aria-label="Face affichée">
+      <button type="button" data-side="T">Dessus</button>
+      <button type="button" data-side="B">Dessous</button>
+    </div>
+    <button type="button" id="rotate" title="Pivoter d’un quart de tour (R)">Pivoter</button>
+    <button type="button" id="fit" title="Voir toute la carte (0)">Tout voir</button>
+    <button type="button" class="toggle" id="ghost" title="Montrer en transparence les composants de l’autre face">Autre face</button>
+    <button type="button" class="toggle" id="links" title="Relier entre elles les broches du net choisi">Liaisons</button>
+  </div>
+</header>
+<main>
+  <aside class="lists" id="lists" aria-label="Composants, nets et mesures">
+    <input id="search" type="search" placeholder="Composant, valeur ou net" aria-label="Chercher un composant ou un net" autocomplete="off" spellcheck="false">
+    <button type="button" id="find-close">Revenir à la carte</button>
+    <div class="tabs" id="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="parts">Composants</button>
+      <button type="button" role="tab" data-tab="nets">Nets</button>
+      <button type="button" role="tab" data-tab="measures">Mesures</button>
+    </div>
+    <div class="list" id="list"></div>
+    <div class="list-actions" id="list-actions"></div>
+  </aside>
+  <section class="stage" id="stage" aria-label="Carte">
+    <canvas id="canvas" tabindex="0" aria-label="Vue de la carte. Glisser pour déplacer, molette pour zoomer."></canvas>
+    <div class="tip" id="tip" hidden></div>
+    <div class="welcome" id="welcome">
+      <h1>Dépose un boardview ici</h1>
+      <p>Formats lus : .pcb (XZZ, téléphones et consoles), .brd, .bdv, .bvr, .brd2, .cad et .fz.</p>
+      <div class="welcome-actions">
+        <button type="button" class="primary" id="open2">Ouvrir un fichier</button>
+        <button type="button" id="demo">Essayer avec une carte de démonstration</button>
+      </div>
+      <p class="quiet">Rien n’est envoyé sur Internet. Tes cartes et tes mesures restent sur cet ordinateur.</p>
+    </div>
+    <div class="notice" id="notice" role="status" hidden></div>
+  </section>
+  <aside class="inspector" id="inspector" aria-label="Détails"></aside>
+</main>
+<dialog id="dialog"></dialog>
+<input type="file" id="picker" hidden>
+<script>
+/* Déchiffrement DES (.pcb XZZ) et RC6 (.fz).
+ * Aucune clé n'est fournie : l'utilisateur entre la sienne, elle reste sur sa machine.
+ */
+var SondeCrypt = (function () {
+  'use strict';
+
+  // Tables de la norme FIPS PUB 46-3.
+  const IP = [58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8, 57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61, 53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7];
+  const P = [16, 7, 20, 21, 29, 12, 28, 17, 1, 15, 23, 26, 5, 18, 31, 10, 2, 8, 24, 14, 32, 27, 3, 9, 19, 13, 30, 6, 22, 11, 4, 25];
+  const PC1 = [57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59, 51, 43, 35, 27, 19, 11, 3, 60, 52, 44, 36, 63, 55, 47, 39, 31, 23, 15, 7, 62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 28, 20, 12, 4];
+  const PC2 = [14, 17, 11, 24, 1, 5, 3, 28, 15, 6, 21, 10, 23, 19, 12, 4, 26, 8, 16, 7, 27, 20, 13, 2, 41, 52, 31, 37, 47, 55, 30, 40, 51, 45, 33, 48, 44, 49, 39, 56, 34, 53, 46, 42, 50, 36, 29, 32];
+  const SHIFTS = [1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1];
+  const S = [
+    'e4d12fb83a6c5907 0f74e2d1a6cb9538 41e8d62bfc973a50 fc8249175b3ea06d',
+    'f18e6b34972dc05a 3d47f28ec01a69b5 0e7ba4d158c6932f d8a13f42b67c05e9',
+    'a09e63f51dc7b428 d709346a285ecbf1 d6498f30b12c5ae7 1ad069874fe3b52c',
+    '7de3069a1285bc4f d8b56f03472c1ae9 a690cb7df13e5284 3f06a1d8945bc72e',
+    '2c417ab6853fd0e9 eb2c47d150fa3986 421bad78f9c5630e b8c71e2d6f09a453',
+    'c1af92680d34e75b af427c9561de0b38 9ef528c3704a1db6 432c95fabe17608d',
+    '4b2ef08d3c975a61 d0b7491ae35c2f86 14bdc37eaf680592 6bd814a7950fe23c',
+    'd2846fb1a93e50c7 1fd8a374c56b0e92 7b419ce206adf358 21e74a8dfc90356b',
+  ].map((s) => s.replace(/ /g, ''));
+
+  let tables = null;
+
+  function prepare() {
+    if (tables) return tables;
+    const SP = [];
+    for (let i = 0; i < 8; i++) {
+      const row = new Int32Array(64);
+      for (let v = 0; v < 64; v++) {
+        const line = ((v >> 4) & 2) | (v & 1);
+        const word = parseInt(S[i][line * 16 + ((v >> 1) & 15)], 16) << (28 - 4 * i);
+        let out = 0;
+        for (let j = 0; j < 32; j++) if ((word >>> (32 - P[j])) & 1) out |= 1 << (31 - j);
+        row[v] = out;
+      }
+      SP.push(row);
+    }
+    // Permutations initiale et finale, octet par octet.
+    const table = (map) => {
+      const hi = new Int32Array(2048);
+      const lo = new Int32Array(2048);
+      for (let j = 0; j < 64; j++) {
+        const from = map[j] - 1;
+        const byte = from >> 3;
+        const mask = 0x80 >> (from & 7);
+        for (let v = 0; v < 256; v++) {
+          if (!(v & mask)) continue;
+          if (j < 32) hi[byte * 256 + v] |= 1 << (31 - j);
+          else lo[byte * 256 + v] |= 1 << (63 - j);
+        }
+      }
+      return { hi, lo };
+    };
+    const FP = new Array(64);
+    IP.forEach((from, to) => { FP[from - 1] = to + 1; });
+    tables = { SP, ip: table(IP), fp: table(FP) };
+    return tables;
+  }
+
+  function subkeys(key) {
+    const bit = (n) => (key[(n - 1) >> 3] >> (7 - ((n - 1) & 7))) & 1;
+    let cd = PC1.map(bit);
+    return SHIFTS.map((n) => {
+      const c = cd.slice(0, 28);
+      const d = cd.slice(28);
+      cd = c.slice(n).concat(c.slice(0, n), d.slice(n), d.slice(0, n));
+      const k = new Uint8Array(8);
+      PC2.forEach((from, i) => { k[(i / 6) | 0] |= cd[from - 1] << (5 - (i % 6)); });
+      return k;
+    });
+  }
+
+  function desDecryptor(key) {
+    const { SP, ip, fp } = prepare();
+    const keys = subkeys(key).reverse();
+    return function decrypt(src) {
+      const out = new Uint8Array(src);
+      const end = src.length - (src.length % 8);
+      for (let at = 0; at < end; at += 8) {
+        let l = 0;
+        let r = 0;
+        for (let i = 0; i < 8; i++) {
+          const v = i * 256 + src[at + i];
+          l |= ip.hi[v];
+          r |= ip.lo[v];
+        }
+        for (let n = 0; n < 16; n++) {
+          const k = keys[n];
+          let f = 0;
+          for (let i = 0; i < 8; i++) {
+            const s = (4 * i + 5) & 31;
+            f |= SP[i][(((r << s) | (r >>> (32 - s))) & 63) ^ k[i]];
+          }
+          const t = l ^ f;
+          l = r;
+          r = t;
+        }
+        // Les deux moitiés sont échangées avant la permutation finale.
+        let hi = 0;
+        let lo = 0;
+        for (let i = 0; i < 4; i++) {
+          const a = i * 256 + ((r >>> (24 - 8 * i)) & 255);
+          const b = (i + 4) * 256 + ((l >>> (24 - 8 * i)) & 255);
+          hi |= fp.hi[a] | fp.hi[b];
+          lo |= fp.lo[a] | fp.lo[b];
+        }
+        for (let i = 0; i < 4; i++) {
+          out[at + i] = hi >>> (24 - 8 * i);
+          out[at + 4 + i] = lo >>> (24 - 8 * i);
+        }
+      }
+      return out;
+    };
+  }
+
+  const rotl = (a, b) => (a << (b & 31)) | (a >>> ((32 - b) & 31));
+
+  // RC6-32/20 en retour de chiffrement, un octet à la fois.
+  function rc6Decrypt(src, key) {
+    const out = new Uint8Array(src.length);
+    const win = new Uint8Array(16);
+    for (let at = 0; at < src.length; at++) {
+      const word = (i) => {
+        const n = (at + i) & 15;
+        return win[n] | (win[(n + 1) & 15] << 8) | (win[(n + 2) & 15] << 16) | (win[(n + 3) & 15] << 24);
+      };
+      let a = word(0);
+      let b = (word(4) + key[0]) | 0;
+      let c = word(8);
+      let d = (word(12) + key[1]) | 0;
+      for (let i = 1; i <= 20; i++) {
+        const t = rotl(Math.imul(b, (2 * b + 1) | 0), 5);
+        const u = rotl(Math.imul(d, (2 * d + 1) | 0), 5);
+        const na = (rotl(a ^ t, u) + key[2 * i]) | 0;
+        const nc = (rotl(c ^ u, t) + key[2 * i + 1]) | 0;
+        a = b;
+        b = nc;
+        c = d;
+        d = na;
+      }
+      out[at] = src[at] ^ ((a + key[42]) & 255);
+      win[at & 15] = src[at];
+    }
+    return out;
+  }
+
+  // Clés saisies en hexadécimal, avec ou sans 0x, espaces et virgules.
+  function readKey(text, kind) {
+    const clean = String(text || '').replace(/0x/gi, ' ').trim();
+    if (kind === 'xzz') {
+      const hex = clean.replace(/[\s:,-]/g, '');
+      if (!/^[0-9a-f]{16}$/i.test(hex)) return null;
+      return Uint8Array.from(hex.match(/../g), (h) => parseInt(h, 16));
+    }
+    const list = clean.split(/[^0-9a-f]+/i).filter(Boolean);
+    if (list.length !== 44 || list.some((h) => h.length > 8)) return null;
+    return Int32Array.from(list, (h) => parseInt(h, 16) | 0);
+  }
+
+  return { desDecryptor, rc6Decrypt, readKey };
+})();
+</script>
+<script>
+/* Lecture des .pcb XZZ, très répandus pour les téléphones et les consoles.
+ *
+ * Le contour, les nets, les pistes et les points de test sont en clair. Les
+ * composants sont chiffrés en DES : la clé de l'utilisateur est nécessaire.
+ * Les deux faces sont dessinées côte à côte dans le fichier, chacune vue de
+ * son propre côté ; on garde cette disposition (raw.flat).
+ */
+var SondeXZZ = (function () {
+  'use strict';
+
+  const SCALE = 10000;
+  const OUTLINE = 28;
+  const MARK = 'v6v6555v6v6';
+
+  function matches(bytes) {
+    const at = (xor) => 'XZZPCB'.split('').every((c, i) => (bytes[i] ^ xor) === c.charCodeAt(0));
+    return bytes.length > 0x44 && (at(0) || at(bytes[0x10]));
+  }
+
+  // Rien n'indique l'encodage : GB2312 pour les outils chinois, UTF-8 sinon.
+  const EXPECTED = /^[\x00-\x7f\u00a0-\u00ff\u0370-\u03ff\u2000-\u22ff\u3000-\u9fff\uff00-\uffef]*$/;
+  let utf8;
+  let gb;
+  function str(bytes) {
+    let ascii = true;
+    let out = '';
+    for (const b of bytes) {
+      if (b > 127) {
+        ascii = false;
+        break;
+      }
+      if (b) out += String.fromCharCode(b);
+    }
+    if (ascii) return out.trim();
+    try {
+      utf8 = utf8 || new TextDecoder('utf-8', { fatal: true });
+      const t = utf8.decode(bytes);
+      if (EXPECTED.test(t)) return t.trim();
+    } catch (e) { /* pas de l'UTF-8 */ }
+    try {
+      gb = gb || new TextDecoder('gb18030');
+      return gb.decode(bytes).trim();
+    } catch (e) {
+      return out.trim();
+    }
+  }
+
+  function find(bytes, text) {
+    const first = text.charCodeAt(0);
+    for (let i = bytes.indexOf(first); i >= 0; i = bytes.indexOf(first, i + 1)) {
+      let k = 1;
+      while (k < text.length && bytes[i + k] === text.charCodeAt(k)) k++;
+      if (k === text.length) return i;
+    }
+    return -1;
+  }
+
+  function parse(input, key, tools) {
+    const { BoardError, KeyError, emptyRaw, polyline } = tools;
+    const broken = () => new BoardError('Ce .pcb est incomplet ou abîmé.');
+    if (!key) throw new KeyError('xzz', false);
+
+    const mark = find(input, MARK);
+    let bytes = input;
+    if (input[0x10]) {
+      bytes = new Uint8Array(input);
+      const xor = input[0x10];
+      const end = mark < 0 ? bytes.length : mark;
+      for (let i = 0; i < end; i++) bytes[i] ^= xor;
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const decrypt = SondeCrypt.desDecryptor(key);
+    const raw = emptyRaw('PCB (XZZ)');
+    raw.flat = true;
+
+    try {
+      const main = view.getUint32(0x20, true) + 0x20;
+      const nets = readNets(view.getUint32(0x28, true) + 0x20);
+      const end = main + 4 + view.getUint32(main, true);
+      if (end > bytes.length) throw broken();
+      let tested = false;
+      for (let at = main + 4; at + 5 <= end; ) {
+        const type = bytes[at];
+        const size = view.getUint32(at + 1, true);
+        const from = at + 5;
+        at = from + size;
+        if (at > end) throw broken();
+        if (type === 0x07) {
+          const clear = decrypt(bytes.subarray(from, at));
+          if (!tested) {
+            if (!looksRight(clear)) throw new KeyError('xzz', true);
+            tested = true;
+          }
+          readPart(clear, nets);
+        } else if (type === 0x05) readLine(view, from, size, nets);
+        else if (type === 0x01) readArc(view, from, size, nets);
+        else if (type === 0x02 && size >= 28) {
+          const net = nets.get(view.getUint32(from + 24, true));
+          if (net) push(raw.vias, net, [mil(view, from), mil(view, from + 4)]);
+        } else if (type === 0x09) {
+          const pad = readPad(view, bytes, from, from + size, nets);
+          raw.nails.push({ x: pad.x, y: pad.y, r: pad.r, net: pad.net, side: 'T', name: pad.num, diode: pad.diode });
+        }
+      }
+    } catch (e) {
+      if (e instanceof RangeError) throw broken();
+      throw e;
+    }
+
+    // Certains fichiers écrivent la même taille factice sur toutes les broches.
+    if (raw.pins.length > 100 && raw.pins.every((p) => p.r === raw.pins[0].r)) for (const p of raw.pins) p.r = 0;
+    dropSerialValues();
+    if (mark >= 0) readTail(bytes.subarray(mark + MARK.length));
+    return raw;
+
+    // ------------------------------------------------------------ détails
+
+    function mil(v, at) {
+      return v.getInt32(at, true) / SCALE;
+    }
+
+    function push(map, net, values) {
+      let list = map.get(net);
+      if (!list) map.set(net, (list = []));
+      for (const v of values) list.push(v);
+    }
+
+    function readNets(start) {
+      const map = new Map();
+      const end = start + 4 + view.getUint32(start, true);
+      if (end > bytes.length) throw broken();
+      for (let at = start + 4; at + 8 <= end; ) {
+        const size = view.getUint32(at, true);
+        if (size < 8 || at + size > end) throw broken();
+        map.set(view.getUint32(at + 4, true), str(bytes.subarray(at + 8, at + size)));
+        at += size;
+      }
+      return map;
+    }
+
+    function readLine(v, at, size, nets) {
+      const layer = v.getUint32(at, true);
+      const seg = [mil(v, at + 4), mil(v, at + 8), mil(v, at + 12), mil(v, at + 16)];
+      if (layer === OUTLINE) raw.segs.push(seg);
+      else if (layer >= 1 && layer <= 16 && size >= 28) {
+        const net = nets.get(v.getUint32(at + 24, true));
+        if (net) push(raw.traces, net, seg);
+      }
+    }
+
+    function readArc(v, at, size, nets) {
+      const layer = v.getUint32(at, true);
+      if (layer !== OUTLINE && (layer < 1 || layer > 16 || size < 32)) return;
+      const [cx, cy, r, a0, a1] = [4, 8, 12, 16, 20].map((d) => mil(v, at + d));
+      let sweep = a1 - a0;
+      if (sweep < 0) sweep += 360;
+      const n = Math.max(3, Math.ceil(sweep / 10));
+      const pts = [];
+      for (let i = 0; i <= n; i++) {
+        const a = ((a0 + (sweep * i) / n) * Math.PI) / 180;
+        pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+      }
+      const segs = polyline(pts, false);
+      if (layer === OUTLINE) raw.segs.push(...segs);
+      else {
+        const net = nets.get(v.getUint32(at + 28, true));
+        if (net) for (const s of segs) push(raw.traces, net, s);
+      }
+    }
+
+    // Même structure pour une broche de composant et un point de test.
+    function readPad(v, b, at, end, nets) {
+      const pad = { x: mil(v, at + 4), y: mil(v, at + 8), drill: mil(v, at + 12) };
+      const len = v.getUint32(at + 20, true);
+      const name = at + 24;
+      if (name + len + 36 > end) throw broken();
+      pad.num = str(b.subarray(name, name + len));
+      const geo = name + len;
+      pad.r = Math.min(mil(v, geo), mil(v, geo + 4)) / 2;
+      pad.net = nets.get(v.getUint32(geo + 32, true)) || '';
+      if (geo + 40 <= end) {
+        const n = v.getUint32(geo + 36, true);
+        if (n > 0 && n < 12 && geo + 40 + n <= end) pad.diode = str(b.subarray(geo + 40, geo + 40 + n));
+      }
+      return pad;
+    }
+
+    function looksRight(b) {
+      if (b.length < 61) return false;
+      const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+      const at = 26 + v.getUint32(22, true);
+      if (v.getUint32(0, true) + 4 > b.length || at + 35 > b.length || b[at] !== 0x06) return false;
+      return v.getUint32(at + 1, true) === 30 + v.getUint32(at + 31, true);
+    }
+
+    function readPart(b, nets) {
+      if (!looksRight(b)) throw broken();
+      const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+      const end = v.getUint32(0, true) + 4;
+      const pkgLen = v.getUint32(22, true);
+      let at = 26 + pkgLen;
+      const nameLen = v.getUint32(at + 31, true);
+      const part = {
+        name: str(b.subarray(at + 35, at + 35 + nameLen)), pkg: str(b.subarray(26, 26 + pkgLen)),
+        side: 'T', mount: 'smd', value: '',
+      };
+      const index = raw.parts.length;
+      raw.parts.push(part);
+      at += 35 + nameLen;
+      while (at < end) {
+        const type = b[at++];
+        if (type === 0) continue;
+        const size = v.getUint32(at, true);
+        const from = at + 4;
+        at = from + size;
+        if (at > b.length) throw broken();
+        if (type === 0x09) {
+          const pad = readPad(v, b, from, at, nets);
+          if (pad.drill > 0) part.mount = 'th';
+          raw.pins.push({ part: index, num: pad.num, x: pad.x, y: pad.y, r: pad.r, net: pad.net, side: 'T', diode: pad.diode });
+        } else if (type === 0x06 && size > 30 && !part.value) {
+          const text = str(b.subarray(from + 30, at));
+          if (text !== part.name) part.value = text;
+        }
+      }
+    }
+
+    // « Device1, Device2… » est un numéro d'export, pas une valeur.
+    function dropSerialValues() {
+      const values = raw.parts.map((p) => p.value).filter(Boolean);
+      if (values.length < 20) return;
+      const serial = values.filter((v) => /^[A-Za-z]+\d+$/.test(v)).length;
+      if (new Set(values).size > values.length * 0.95 && serial > values.length * 0.8) for (const p of raw.parts) p.value = '';
+    }
+
+    // Fin du fichier : valeurs de diode de référence et vrais noms.
+    function readTail(tail) {
+      const diodes = new Map();
+      const perNet = new Map();
+      let json = null;
+      let start = 0;
+      let section = '';
+      while (start < tail.length) {
+        let stop = tail.indexOf(10, start);
+        if (stop < 0) stop = tail.length;
+        let line = str(tail.subarray(start, stop));
+        start = stop + 1;
+        const head = /^===([^{[]*)(.*)$/.exec(line);
+        if (head) {
+          section = head[1].trim();
+          line = head[2];
+        }
+        if (!line) continue;
+        const pin = /^=([^=]+)=([^=()]+)\(([^)]+)\)$/.exec(line);
+        if (pin) diodes.set(pin[2] + '\u0001' + pin[3], pin[1]);
+        else if (line[0] === '{' && !json) {
+          try {
+            json = JSON.parse(line);
+          } catch (e) { /* bloc illisible : on garde le reste */ }
+        } else if (section.startsWith('阻值')) {
+          const net = /^([^=]+)=(OL|\d+)\.?$/.exec(line);
+          if (net) perNet.set(net[1], net[2]);
+        }
+      }
+
+      const list = (v) => (Array.isArray(v) ? v : []);
+      const aliases = new Map();
+      for (const p of list(json && json.part)) {
+        for (const pad of list(p.pad)) {
+          if (!pad.diode) continue;
+          for (const n of [p.reference, p.alias]) if (n) diodes.set(n + '\u0001' + pad.name, String(pad.diode));
+        }
+        if (p.reference && p.alias) aliases.set(p.reference, p.alias);
+      }
+      const known = new Set(raw.parts.map((p) => p.name));
+      const values = new Map(list(json && json.part).filter((p) => p.value).map((p) => [p.reference, String(p.value)]));
+
+      for (const pin of raw.pins) {
+        const d = diodes.get(raw.parts[pin.part].name + '\u0001' + pin.num);
+        if (d !== undefined) pin.diode = d;
+      }
+      for (const part of raw.parts) {
+        if (!part.value && values.has(part.name)) part.value = values.get(part.name);
+        const alias = aliases.get(part.name);
+        if (alias && !known.has(alias)) {
+          known.add(alias);
+          part.name = alias;
+        }
+      }
+
+      const netNames = new Set(raw.pins.map((p) => p.net));
+      const rename = new Map();
+      for (const n of list(json && json.net)) {
+        if (n.name && n.alias && netNames.has(n.name) && !netNames.has(n.alias)) {
+          rename.set(n.name, n.alias);
+          netNames.add(n.alias);
+        }
+      }
+      if (rename.size) {
+        for (const p of raw.pins) p.net = rename.get(p.net) || p.net;
+        for (const p of raw.nails) p.net = rename.get(p.net) || p.net;
+        for (const map of [raw.traces, raw.vias]) {
+          for (const [from, to] of rename) {
+            if (!map.has(from)) continue;
+            map.set(to, map.get(from));
+            map.delete(from);
+          }
+        }
+      }
+      raw.netDiodes = perNet;
+    }
+  }
+
+  return { matches, parse };
+})();
+</script>
+<script>
+/* Lecture des fichiers boardview.
+ *
+ * Chaque lecteur renvoie le même objet brut :
+ *   { format, parts, pins, nails, segs, traces, vias, flat }
+ * traces et vias rangent des coordonnées à plat, par nom de net.
+ * Coordonnées en mils (millièmes de pouce), axe Y vers le haut, vu de dessus.
+ * Côtés : 'T' dessus, 'B' dessous, 'O' les deux.
+ */
+var SondeParsers = (function () {
+  'use strict';
+
+  class BoardError extends Error {}
+
+  // Le fichier est chiffré : il faut la clé de l'utilisateur.
+  class KeyError extends BoardError {
+    constructor(kind, wrong) {
+      super(wrong ? 'La clé ne correspond pas à ce fichier.' : 'Ce fichier est chiffré.');
+      this.kind = kind;
+      this.wrong = wrong;
+    }
+  }
+
+  const MM = 1000 / 25.4;
+
+  // ---------------------------------------------------------------- outils
+
+  function decodeText(bytes) {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (e) {
+      try {
+        return new TextDecoder('gb18030').decode(bytes);
+      } catch (e2) {
+        return latin1(bytes);
+      }
+    }
+  }
+
+  function latin1(bytes) {
+    const out = [];
+    for (let i = 0; i < bytes.length; i += 8192) {
+      out.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)));
+    }
+    return out.join('');
+  }
+
+  const linesOf = (text) => text.split(/\r\n|\n\r|\n|\r/);
+  const words = (line) => line.trim().split(/\s+/);
+
+  function num(s) {
+    const v = parseFloat(String(s).replace(',', '.'));
+    return Number.isFinite(v) ? v : 0;
+  }
+
+  function int(s) {
+    const v = parseInt(s, 10);
+    return Number.isFinite(v) ? v : 0;
+  }
+
+  function emptyRaw(format) {
+    return { format, parts: [], pins: [], nails: [], segs: [], traces: new Map(), vias: new Map(), flat: false };
+  }
+
+  function polyline(points, close) {
+    const segs = [];
+    for (let i = 1; i < points.length; i++) {
+      segs.push([points[i - 1][0], points[i - 1][1], points[i][0], points[i][1]]);
+    }
+    if (close && points.length > 2) {
+      const a = points[points.length - 1];
+      const b = points[0];
+      if (a[0] !== b[0] || a[1] !== b[1]) segs.push([a[0], a[1], b[0], b[1]]);
+    }
+    return segs;
+  }
+
+  function arcSegs(x1, y1, x2, y2, cx, cy) {
+    const r = Math.hypot(x1 - cx, y1 - cy);
+    const a0 = Math.atan2(y1 - cy, x1 - cx);
+    let a1 = Math.atan2(y2 - cy, x2 - cx);
+    if (a1 <= a0) a1 += Math.PI * 2;
+    const n = Math.max(4, Math.ceil((a1 - a0) / (Math.PI / 18)));
+    const pts = [[x1, y1]];
+    for (let i = 1; i < n; i++) {
+      const a = a0 + ((a1 - a0) * i) / n;
+      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+    pts.push([x2, y2]);
+    return polyline(pts, false);
+  }
+
+  // Décompression zlib. Écrite ici pour rester sans dépendance et accepter
+  // des octets en trop après la fin du flux.
+  const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+  const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+  const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+  const INFLATE_LIMIT = 256 * 1024 * 1024;
+
+  function huffman(lengths) {
+    const count = new Uint16Array(16);
+    for (const l of lengths) count[l]++;
+    count[0] = 0;
+    const offs = new Uint16Array(16);
+    for (let i = 1; i < 16; i++) offs[i] = offs[i - 1] + count[i - 1];
+    const symbols = new Uint16Array(lengths.length);
+    for (let s = 0; s < lengths.length; s++) if (lengths[s]) symbols[offs[lengths[s]]++] = s;
+    return { count, symbols };
+  }
+
+  function inflate(src, pos) {
+    const bad = () => new BoardError('Le contenu compressé du fichier est abîmé.');
+    if ((src[pos] & 15) !== 8 || ((src[pos] << 8) | src[pos + 1]) % 31 !== 0) throw bad();
+    pos += 2;
+    let out = new Uint8Array(Math.max(65536, src.length * 4));
+    let op = 0;
+    let buf = 0;
+    let cnt = 0;
+
+    function bits(n) {
+      while (cnt < n) {
+        if (pos >= src.length) throw bad();
+        buf |= src[pos++] << cnt;
+        cnt += 8;
+      }
+      const v = buf & ((1 << n) - 1);
+      buf >>>= n;
+      cnt -= n;
+      return v;
+    }
+    function room(n) {
+      if (op + n <= out.length) return;
+      if (op + n > INFLATE_LIMIT) throw new BoardError('Le fichier est trop gros une fois décompressé.');
+      const bigger = new Uint8Array(Math.max(out.length * 2, op + n));
+      bigger.set(out);
+      out = bigger;
+    }
+    function symbol(h) {
+      let code = 0;
+      let first = 0;
+      let index = 0;
+      for (let len = 1; len < 16; len++) {
+        code |= bits(1);
+        const c = h.count[len];
+        if (code - c < first) return h.symbols[index + (code - first)];
+        index += c;
+        first = (first + c) << 1;
+        code <<= 1;
+      }
+      throw bad();
+    }
+
+    let last = 0;
+    while (!last) {
+      last = bits(1);
+      const type = bits(2);
+      if (type === 0) {
+        buf = 0;
+        cnt = 0;
+        const len = src[pos] | (src[pos + 1] << 8);
+        pos += 4;
+        if (pos + len > src.length) throw bad();
+        room(len);
+        out.set(src.subarray(pos, pos + len), op);
+        op += len;
+        pos += len;
+        continue;
+      }
+      if (type === 3) throw bad();
+      let lit;
+      let dist;
+      if (type === 1) {
+        const l = new Uint8Array(288);
+        l.fill(8, 0, 144);
+        l.fill(9, 144, 256);
+        l.fill(7, 256, 280);
+        l.fill(8, 280, 288);
+        lit = huffman(l);
+        dist = huffman(new Uint8Array(30).fill(5));
+      } else {
+        const nl = bits(5) + 257;
+        const nd = bits(5) + 1;
+        const nc = bits(4) + 4;
+        const cl = new Uint8Array(19);
+        for (let i = 0; i < nc; i++) cl[CL_ORDER[i]] = bits(3);
+        const ch = huffman(cl);
+        const l = new Uint8Array(nl + nd);
+        for (let i = 0; i < nl + nd; ) {
+          const s = symbol(ch);
+          if (s < 16) {
+            l[i++] = s;
+            continue;
+          }
+          let prev = 0;
+          let rep;
+          if (s === 16) {
+            if (!i) throw bad();
+            prev = l[i - 1];
+            rep = 3 + bits(2);
+          } else rep = s === 17 ? 3 + bits(3) : 11 + bits(7);
+          if (i + rep > nl + nd) throw bad();
+          while (rep--) l[i++] = prev;
+        }
+        lit = huffman(l.subarray(0, nl));
+        dist = huffman(l.subarray(nl));
+      }
+      for (;;) {
+        const s = symbol(lit);
+        if (s === 256) break;
+        if (s < 256) {
+          room(1);
+          out[op++] = s;
+          continue;
+        }
+        if (s > 285) throw bad();
+        const len = LEN_BASE[s - 257] + bits(LEN_EXTRA[s - 257]);
+        const ds = symbol(dist);
+        if (ds > 29) throw bad();
+        const d = DIST_BASE[ds] + bits(DIST_EXTRA[ds]);
+        if (d > op) throw bad();
+        room(len);
+        for (let i = 0; i < len; i++, op++) out[op] = out[op - d];
+      }
+    }
+    return out.subarray(0, op);
+  }
+
+  // ------------------------------------------------------------------ .brd
+
+  const BRD_MAGIC = [0x23, 0xe2, 0x63, 0x28];
+
+  function parseBRD(bytes) {
+    let data = bytes;
+    if (BRD_MAGIC.every((b, i) => bytes[i] === b)) {
+      data = new Uint8Array(bytes.length);
+      for (let i = 0; i < bytes.length; i++) {
+        const c = bytes[i];
+        data[i] = c === 13 || c === 10 || c === 0 ? c : ~(((c >> 6) & 3) | (c << 2)) & 0xff;
+      }
+    }
+    const raw = emptyRaw('BRD');
+    const outline = [];
+    const heads = {
+      'str_length:': 1, 'var_data:': 2, 'format:': 3,
+      'parts:': 4, 'pins1:': 4, 'pins:': 5, 'pins2:': 5, 'nails:': 6,
+    };
+    let block = 0;
+    for (const line of linesOf(decodeText(data))) {
+      const t = line.trim();
+      if (!t || t === '\0') continue;
+      const head = heads[t.toLowerCase()];
+      if (head) {
+        block = head;
+        continue;
+      }
+      const w = words(t);
+      if (block === 3) outline.push([int(w[0]), int(w[1])]);
+      else if (block === 4) {
+        const k = int(w[1]);
+        raw.parts.push({
+          name: w[0],
+          mount: k & 0xc ? 'smd' : 'th',
+          side: k === 1 || (k >= 4 && k < 8) ? 'T' : k === 2 || k >= 8 ? 'B' : 'O',
+        });
+      } else if (block === 5) {
+        raw.pins.push({ x: int(w[0]), y: int(w[1]), probe: int(w[2]), part: int(w[3]) - 1, net: w[4] || '' });
+      } else if (block === 6) {
+        raw.nails.push({ probe: int(w[0]), x: int(w[1]), y: int(w[2]), side: int(w[3]) === 1 ? 'T' : 'B', net: w[4] || '' });
+      }
+    }
+    // Certaines variantes ne donnent le net que par le numéro de clou de test.
+    const byProbe = new Map(raw.nails.map((n) => [n.probe, n.net]));
+    for (const p of raw.pins) if (!p.net) p.net = byProbe.get(p.probe) || '';
+    raw.segs = polyline(outline, true);
+    return raw;
+  }
+
+  // ----------------------------------------------------------------- .brd2
+
+  function parseBRD2(text) {
+    const raw = emptyRaw('BRD2');
+    const nets = new Map();
+    const outline = [];
+    let block = '';
+    let maxY = 0;
+    for (const line of linesOf(text)) {
+      const t = line.trim();
+      if (!t) continue;
+      const m = /^(BRDOUT|NETS|PARTS|PINS|NAILS):\s*(.*)$/.exec(t);
+      if (m) {
+        block = m[1];
+        if (block === 'BRDOUT') maxY = int(words(m[2])[2]);
+        continue;
+      }
+      const w = words(t);
+      const side = (s) => (s === '1' ? 'T' : s === '2' ? 'B' : 'O');
+      if (block === 'BRDOUT') outline.push([int(w[0]), int(w[1])]);
+      else if (block === 'NETS') nets.set(w[0], w[1] || '');
+      else if (block === 'PARTS') raw.parts.push({ name: w[0], first: int(w[5]), side: side(w[6]), mount: 'smd' });
+      else if (block === 'PINS') {
+        const s = side(w[3]);
+        raw.pins.push({ x: int(w[0]), y: s === 'T' ? int(w[1]) : maxY - int(w[1]), net: nets.get(w[2]) || '', side: s, part: -1 });
+      } else if (block === 'NAILS') {
+        const top = w[4] === '1';
+        raw.nails.push({ probe: int(w[0]), x: int(w[1]), y: top ? int(w[2]) : maxY - int(w[2]), net: nets.get(w[3]) || '', side: top ? 'T' : 'B' });
+      }
+    }
+    raw.parts.forEach((part, i) => {
+      const end = i + 1 < raw.parts.length ? raw.parts[i + 1].first : raw.pins.length;
+      let through = end > part.first;
+      for (let k = part.first; k < end && k < raw.pins.length; k++) {
+        raw.pins[k].part = i;
+        if (raw.pins[k].side === part.side && part.side !== 'O') through = false;
+      }
+      if (through) {
+        part.mount = 'th';
+        part.side = 'O';
+      }
+      delete part.first;
+    });
+    raw.segs = polyline(outline, true);
+    return raw;
+  }
+
+  // ------------------------------------------------------------------ .bdv
+
+  function decodeBDV(bytes) {
+    const out = new Uint8Array(bytes.length);
+    let key = 0xa0;
+    for (let i = 0; i < bytes.length; i++) {
+      const c = bytes[i];
+      if (c === 13 && bytes[i + 1] === 10) key++;
+      out[i] = c === 13 || c === 10 || c === 0 ? c : (key - c) & 0xff;
+      if (key > 285) key = 159;
+    }
+    return out;
+  }
+
+  function parseBDV(text) {
+    const raw = emptyRaw('BDV');
+    const outline = [];
+    let block = '';
+    for (const line of linesOf(text)) {
+      const t = line.trim();
+      if (!t) continue;
+      const m = /^<<(\w+)\.asc>>$/i.exec(t);
+      if (m) {
+        block = m[1].toLowerCase();
+        continue;
+      }
+      if (block === 'format') {
+        const p = /^(-?[\d.]+)[\s,]+(-?[\d.]+)$/.exec(t);
+        if (p) outline.push([num(p[1]) * 1000, num(p[2]) * 1000]);
+      } else if (block === 'pins') {
+        const p = /^Part\s+(\S+)\s+\(([TB])\)/.exec(t);
+        if (p) {
+          raw.parts.push({ name: p[1], side: p[2], mount: 'smd' });
+          continue;
+        }
+        const w = words(t);
+        if (raw.parts.length && w.length >= 5 && /^\d+$/.test(w[0]) && /^-?[\d.]+$/.test(w[2]) && /^-?[\d.]+$/.test(w[3])) {
+          raw.pins.push({ part: raw.parts.length - 1, num: w[1], x: num(w[2]) * 1000, y: num(w[3]) * 1000, net: w[5] || '' });
+        }
+      } else if (block === 'nails') {
+        const w = words(t);
+        if (/^\D?\d+$/.test(w[0]) && w.length >= 8) {
+          raw.nails.push({
+            probe: int(w[0].replace(/^\D/, '')), x: num(w[1]) * 1000, y: num(w[2]) * 1000,
+            side: w[5] === '(T)' ? 'T' : 'B', net: w[7] || '',
+          });
+        }
+      }
+    }
+    raw.segs = polyline(outline, true);
+    return raw;
+  }
+
+  // ------------------------------------------------------------------ .bvr
+
+  function parseBVR1(text) {
+    const raw = emptyRaw('BVR');
+    const outline = [];
+    let block = '';
+    for (const line of linesOf(text)) {
+      const t = line.trim();
+      if (!t) continue;
+      const m = /^<<(\w+)>>$/.exec(t);
+      if (m) {
+        block = m[1].toLowerCase();
+        continue;
+      }
+      const tabs = line.split('\t');
+      const w = tabs.length >= 8 ? tabs.map((s) => s.trim()) : words(t);
+      if (block === 'layout') {
+        const p = /^(-?[\d.]+)[\s,]+(-?[\d.]+)/.exec(t);
+        if (p) outline.push([num(p[1]) * 1000, num(p[2]) * 1000]);
+      } else if (block === 'pin' && /^\([TB]\)$/.test(w[1])) {
+        const last = raw.parts[raw.parts.length - 1];
+        if (!last || last.name !== w[0]) raw.parts.push({ name: w[0], side: w[1][1], mount: 'smd' });
+        raw.pins.push({ part: raw.parts.length - 1, num: w[3] || w[2], x: num(w[4]) * 1000, y: num(w[5]) * 1000, net: w[7] || '' });
+      } else if (block === 'nail') {
+        const at = w.findIndex((s) => /^\([TB]\)$/.test(s));
+        if (at > 2) raw.nails.push({ x: num(w[1]) * 1000, y: num(w[2]) * 1000, side: w[at][1], net: w[at + 2] || '' });
+      }
+    }
+    raw.segs = polyline(outline, true);
+    return raw;
+  }
+
+  function parseBVR3(text) {
+    const raw = emptyRaw('BVR 3');
+    let part = null;
+    let pin = {};
+    const newPart = () => ({ name: '', side: 'T', mount: 'smd', x: 0, y: 0, pins: [] });
+    part = newPart();
+    const sideOf = (s) => (s === 'B' ? 'B' : s === 'O' ? 'O' : 'T');
+    for (const line of linesOf(text)) {
+      const t = line.trim();
+      const sp = t.indexOf(' ');
+      const key = sp < 0 ? t : t.slice(0, sp);
+      const val = sp < 0 ? '' : t.slice(sp + 1).trim();
+      switch (key) {
+        case 'PART_NAME': part.name = val; break;
+        case 'PART_SIDE': part.side = sideOf(val); break;
+        case 'PART_MOUNT': part.mount = val === 'SMD' ? 'smd' : 'th'; break;
+        case 'PART_ORIGIN': [part.x, part.y] = words(val).map(num); break;
+        case 'PIN_NUMBER': pin.num = val; break;
+        case 'PIN_NAME': pin.name = val; break;
+        case 'PIN_SIDE': pin.side = sideOf(val); break;
+        case 'PIN_ORIGIN': [pin.x, pin.y] = words(val).map(num); break;
+        case 'PIN_RADIUS': pin.r = num(val); break;
+        case 'PIN_NET': pin.net = val; break;
+        case 'PIN_END': part.pins.push(pin); pin = {}; break;
+        case 'PART_END': {
+          const i = raw.parts.length;
+          for (const p of part.pins) {
+            raw.pins.push(Object.assign(p, { part: i, x: (p.x || 0) + part.x, y: (p.y || 0) + part.y, net: p.net || '' }));
+          }
+          raw.parts.push({ name: part.name, side: part.side, mount: part.mount });
+          part = newPart();
+          break;
+        }
+        case 'OUTLINE_POINTS': {
+          const v = words(val).map(num);
+          const pts = [];
+          for (let i = 0; i + 1 < v.length; i += 2) pts.push([v[i], v[i + 1]]);
+          raw.segs.push(...polyline(pts, true));
+          break;
+        }
+        case 'OUTLINE_SEGMENTED': {
+          const v = words(val).map(num);
+          for (let i = 0; i + 3 < v.length; i += 4) raw.segs.push([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+          break;
+        }
+      }
+    }
+    return raw;
+  }
+
+  // ---------------------------------------------------------- GenCAD (.cad)
+
+  function gencadTokens(line) {
+    const out = [];
+    const re = /"((?:[^"\\]|\\.)*)"|(\S+)/g;
+    let m;
+    while ((m = re.exec(line))) out.push(m[1] !== undefined ? m[1] : m[2]);
+    return out;
+  }
+
+  function gencadScale(w) {
+    const n = num(w[2]) || 1000;
+    switch ((w[1] || '').toUpperCase()) {
+      case 'INCH': return 1000;
+      case 'MM': return MM;
+      case 'MM100': return MM / 100;
+      case 'USER': return 1000 / n;
+      case 'USERCM': return (MM * 10) / n;
+      case 'USERMM': return MM / n;
+      default: return 1;
+    }
+  }
+
+  function parseGenCAD(text) {
+    const raw = emptyRaw('GenCAD');
+    let k = 1;
+    let section = '';
+    const pads = new Map();
+    const stacks = new Map();
+    const shapes = new Map();
+    const devices = new Map();
+    const comps = [];
+    const netOf = new Map();
+    let cur = null;
+    let signal = '';
+    const nodeKey = (c, p) => c + '\u0001' + p;
+    const grow = (b, x, y) => {
+      b.x0 = Math.min(b.x0, x);
+      b.y0 = Math.min(b.y0, y);
+      b.x1 = Math.max(b.x1, x);
+      b.y1 = Math.max(b.y1, y);
+    };
+
+    for (const line of linesOf(text)) {
+      const w = gencadTokens(line);
+      if (!w.length) continue;
+      const key = w[0].toUpperCase();
+      if (key[0] === '$') {
+        section = key.startsWith('$END') ? '' : key.slice(1);
+        cur = null;
+        continue;
+      }
+      const xy = (i) => [num(w[i]) * k, num(w[i + 1]) * k];
+
+      if (section === 'HEADER') {
+        if (key === 'UNITS') k = gencadScale(w);
+      } else if (section === 'BOARD') {
+        if (key === 'LINE') raw.segs.push([...xy(1), ...xy(3)]);
+        else if (key === 'ARC') raw.segs.push(...arcSegs(...xy(1), ...xy(3), ...xy(5)));
+        else if (key === 'CIRCLE') {
+          const [cx, cy] = xy(1);
+          const r = num(w[3]) * k;
+          raw.segs.push(...arcSegs(cx + r, cy, cx + r, cy, cx, cy));
+        } else if (key === 'RECTANGLE') {
+          const [x, y] = xy(1);
+          const [dx, dy] = xy(3);
+          raw.segs.push(...polyline([[x, y], [x + dx, y], [x + dx, y + dy], [x, y + dy]], true));
+        }
+      } else if (section === 'PADS') {
+        if (key === 'PAD') {
+          cur = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+          pads.set(w[1], cur);
+        } else if (cur) {
+          if (key === 'CIRCLE') {
+            const [cx, cy] = xy(1);
+            const r = num(w[3]) * k;
+            grow(cur, cx - r, cy - r);
+            grow(cur, cx + r, cy + r);
+          } else if (key === 'RECTANGLE') {
+            const [x, y] = xy(1);
+            const [dx, dy] = xy(3);
+            grow(cur, x, y);
+            grow(cur, x + dx, y + dy);
+          } else if (key === 'LINE' || key === 'ARC') {
+            grow(cur, ...xy(1));
+            grow(cur, ...xy(3));
+          }
+        }
+      } else if (section === 'PADSTACKS') {
+        if (key === 'PADSTACK') {
+          cur = { drilled: num(w[2]) !== 0, top: false, bottom: false, pad: null };
+          stacks.set(w[1], cur);
+        } else if (key === 'PAD' && cur) {
+          const l = (w[2] || '').toUpperCase();
+          if (l === 'TOP') cur.top = true;
+          if (l === 'BOTTOM') cur.bottom = true;
+          if (!cur.pad) cur.pad = w[1];
+        }
+      } else if (section === 'SHAPES') {
+        if (key === 'SHAPE') {
+          cur = [];
+          shapes.set(w[1], cur);
+        } else if (key === 'PIN' && cur) {
+          const [x, y] = xy(3);
+          cur.push({ num: w[1], stack: w[2], x, y });
+        }
+      } else if (section === 'COMPONENTS') {
+        if (key === 'COMPONENT') {
+          cur = { name: w[1] || '', x: 0, y: 0, side: 'T', rot: 0, shape: '', mirror: '', flip: false, device: '', value: '' };
+          comps.push(cur);
+        } else if (cur) {
+          if (key === 'PLACE') [cur.x, cur.y] = xy(1);
+          else if (key === 'LAYER') cur.side = (w[1] || '').toUpperCase() === 'BOTTOM' ? 'B' : 'T';
+          else if (key === 'ROTATION') cur.rot = num(w[1]);
+          else if (key === 'SHAPE') {
+            cur.shape = w[1] || '';
+            cur.mirror = (w[2] || '').toUpperCase();
+            cur.flip = (w[3] || '').toUpperCase() === 'FLIP';
+          } else if (key === 'DEVICE') cur.device = w.slice(1).join(' ');
+          else if (key === 'VALUE') cur.value = w.slice(1).join(' ');
+        }
+      } else if (section === 'DEVICES') {
+        if (key === 'DEVICE') {
+          cur = { value: '', part: '' };
+          devices.set(w.slice(1).join(' '), cur);
+        } else if (cur) {
+          if (key === 'VALUE') cur.value = w.slice(1).join(' ');
+          else if (key === 'PART') cur.part = w.slice(1).join(' ');
+        }
+      } else if (section === 'SIGNALS') {
+        if (key === 'SIGNAL') signal = w.slice(1).join(' ');
+        else if (key === 'NODE') netOf.set(nodeKey(w[1], w[2]), signal);
+      } else if (section === 'TESTPINS') {
+        if (key === 'TESTPIN' && w.length >= 5) {
+          const [x, y] = xy(2);
+          const bottom = w.some((s) => s.toUpperCase() === 'BOTTOM');
+          raw.nails.push({ x, y, net: w[4], side: bottom ? 'B' : 'T', name: w[1] });
+        }
+      } else if (section === 'ROUTES') {
+        const add = (map, values) => {
+          if (!map.has(signal)) map.set(signal, []);
+          map.get(signal).push(...values);
+        };
+        if (key === 'ROUTE') signal = w.slice(1).join(' ');
+        else if (key === 'LINE') add(raw.traces, [...xy(1), ...xy(3)]);
+        else if (key === 'ARC') for (const seg of arcSegs(...xy(1), ...xy(3), ...xy(5))) add(raw.traces, seg);
+        else if (key === 'VIA') add(raw.vias, xy(2));
+      }
+    }
+
+    const seen = new Set();
+    for (const c of comps) {
+      const id = [c.side, c.x, c.y, c.shape, c.name].join('\u0001');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const shape = shapes.get(c.shape) || [];
+      const dev = devices.get(c.device) || devices.get(c.device.replace(/ /g, '_')) || {};
+      const through = shape.some((p) => (stacks.get(p.stack) || {}).drilled);
+      const index = raw.parts.length;
+      raw.parts.push({
+        name: c.name, side: through ? 'O' : c.side, mount: through ? 'th' : 'smd',
+        value: c.value || dev.value || '', desc: dev.part || c.device || '', pkg: c.shape,
+      });
+      const a = (c.rot * Math.PI) / 180;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const mx = c.mirror === 'MIRRORY' ? -1 : 1;
+      const my = c.mirror === 'MIRRORX' ? -1 : 1;
+      for (const p of shape) {
+        const st = stacks.get(p.stack);
+        const box = pads.get(st ? st.pad : p.stack);
+        const px = p.x * mx;
+        const py = p.y * my;
+        const pin = {
+          part: index, num: p.num, net: netOf.get(nodeKey(c.name, p.num)) || '',
+          x: c.x + px * cos - py * sin, y: c.y + px * sin + py * cos,
+          side: through && (!st || st.drilled || (st.top && st.bottom)) ? 'O' : c.side,
+        };
+        if (box && box.x1 > box.x0) pin.r = Math.min(box.x1 - box.x0, box.y1 - box.y0) / 2;
+        raw.pins.push(pin);
+      }
+    }
+    return raw;
+  }
+
+  // ------------------------------------------------- .cad « Panel » (C_PIN)
+
+  function parsePanelCAD(text) {
+    const raw = emptyRaw('CAD');
+    const ids = new Map();
+    const rows = linesOf(text).map((l) => l.trim()).filter(Boolean).map(words);
+    const clean = (n) => (n || '').replace(/^\//, '');
+    for (const w of rows) {
+      if (w[0] !== 'COMP' || !w[1]) continue;
+      ids.set(w[1], raw.parts.length);
+      raw.parts.push({ name: w[1], desc: w[2] || '', side: w[7] === '1' ? 'T' : 'B', mount: 'smd' });
+    }
+    let net = '';
+    for (const w of rows) {
+      if (w[0] === 'C_PIN') {
+        let cut = w[1].lastIndexOf('-');
+        if (!ids.has(w[1].slice(0, cut))) cut = w[1].indexOf('-');
+        const part = ids.get(cut < 0 ? w[1] : w[1].slice(0, cut));
+        if (part === undefined) continue;
+        raw.pins.push({ part, num: cut < 0 ? '' : w[1].slice(cut + 1), x: num(w[2]) * 1000, y: num(w[3]) * 1000, net: clean(w[8]) });
+      } else if (w[0] === 'NET') net = clean(w[1]);
+      else if (w[0] === 'N_VIA') raw.nails.push({ net, x: num(w[1]) * 1000, y: num(w[2]) * 1000, side: num(w[4]) === 1 ? 'T' : 'B', via: true });
+    }
+    return raw;
+  }
+
+  // ------------------------------------------------------------------- .fz
+
+  const zlibAt = (b, i) => b[i] === 0x78 && ((b[i] << 8) | b[i + 1]) % 31 === 0;
+
+  function parseFZ(bytes, key) {
+    if (!zlibAt(bytes, 4)) {
+      if (!key) throw new KeyError('fz', false);
+      bytes = SondeCrypt.rc6Decrypt(bytes, key);
+      if (!zlibAt(bytes, 4)) throw new KeyError('fz', true);
+    }
+    const raw = emptyRaw('FZ');
+    const ids = new Map();
+    let k = 1;
+    let block = '';
+    for (const line of linesOf(decodeText(inflate(bytes, 4)))) {
+      const t = line.trim();
+      if (/^UNIT:\s*millimeters/i.test(t)) k = MM;
+      const f = t.split('!');
+      if (f[0] === 'A') block = f[1];
+      if (f[0] !== 'S') continue;
+      if (block === 'REFDES') {
+        ids.set(f[1], raw.parts.length);
+        raw.parts.push({ name: f[1], pkg: f[3] || '', side: f[4] === 'YES' ? 'B' : 'T', mount: 'smd' });
+      } else if (block === 'NET_NAME') {
+        const part = ids.get(f[2]);
+        if (part === undefined) continue;
+        // Selon la variante, le vrai repère de broche est en 3e ou 4e colonne.
+        const real = f[3] && f[3] !== '0';
+        const pin = { part, net: f[1], num: real ? f[3] : f[4], name: real ? f[4] : '', x: num(f[5]) * k, y: num(f[6]) * k };
+        if (num(f[8]) > 0) pin.r = num(f[8]) * k;
+        raw.pins.push(pin);
+      } else if (block === 'TESTVIA') {
+        raw.nails.push({ net: f[2], x: num(f[6]) * k, y: num(f[7]) * k, side: f[8] === 'T' ? 'T' : 'B' });
+      }
+    }
+    // Deuxième bloc : la nomenclature (référence fabricant et description).
+    const n = bytes.length;
+    const len = bytes[n - 4] | (bytes[n - 3] << 8) | (bytes[n - 2] << 16) | (bytes[n - 1] << 24);
+    const at = n - len + 4;
+    if (len > 8 && at > 4 && zlibAt(bytes, at)) {
+      for (const line of linesOf(decodeText(inflate(bytes, at))).slice(2)) {
+        const f = line.split('\t');
+        if (f.length < 4) continue;
+        for (const ref of f[3].split(/[\s,]+/)) {
+          const part = ids.get(ref);
+          if (part !== undefined) raw.parts[part].desc = f[1];
+        }
+      }
+    }
+    return raw;
+  }
+
+  // ------------------------------------------------------------- détection
+
+  // keys : { xzz, fz }, clés de l'utilisateur déjà converties, ou absentes.
+  function parseRaw(bytes, fileName, keys) {
+    const ext = (/\.([^.]+)$/.exec(fileName || '') || ['', ''])[1].toLowerCase();
+    const head = latin1(bytes.subarray(0, 4096));
+    const has = (s) => head.includes(s);
+
+    if (!bytes.length) throw new BoardError('Le fichier est vide.');
+    if (head.startsWith('%PDF')) throw new BoardError('C’est un schéma PDF. Sonde ouvre les fichiers boardview, à demander avec le schéma de la carte.');
+    if (/^(PK\x03\x04|Rar!|7z\xbc\xaf)/.test(head)) throw new BoardError('C’est une archive. Décompresse-la, puis ouvre le fichier boardview qu’elle contient.');
+
+    if (BRD_MAGIC.every((b, i) => bytes[i] === b) || (has('str_length:') && has('var_data:'))) return parseBRD(bytes);
+    if (has('dd:1.3?,r?-=bb')) return parseBDV(decodeText(decodeBDV(bytes)));
+    if (has('<<format.asc>>')) return parseBDV(decodeText(bytes));
+    if (has('BVRAW_FORMAT_1')) return parseBVR1(decodeText(bytes));
+    if (has('BVRAW_FORMAT_3')) return parseBVR3(decodeText(bytes));
+    if (/\$HEADER[\s\S]*GENCAD/i.test(head)) return parseGenCAD(decodeText(bytes));
+    if (has('BRDOUT:')) return parseBRD2(decodeText(bytes));
+    if (has('###Panel Added')) return parsePanelCAD(decodeText(bytes));
+    if (SondeXZZ.matches(bytes)) return SondeXZZ.parse(bytes, keys && keys.xzz, { BoardError, KeyError, emptyRaw, polyline });
+    if (ext === 'fz' || zlibAt(bytes, 4)) return parseFZ(bytes, keys && keys.fz);
+
+    if (ext === 'tvw' || ext === 'bv' || ext === 'pcb') throw new BoardError('Le format .' + ext + ' n’est pas pris en charge. Essaie une version .brd, .bdv, .bvr, .cad ou .pcb XZZ de la même carte.');
+    if (ext === 'brd') throw new BoardError('Ce .brd vient d’un logiciel de conception (Allegro ou Eagle), ce n’est pas un boardview.');
+    throw new BoardError('Format non reconnu. Sonde ouvre les fichiers .pcb (XZZ), .brd, .bdv, .bvr, .brd2, .cad et .fz.');
+  }
+
+  return { parseRaw, inflate, decodeText, BoardError, KeyError };
+})();
+</script>
+<script>
+/* Modèle de carte : à partir des données brutes d'un fichier, construit les
+ * liens composant / broche / net et la géométrie à dessiner. Contient aussi
+ * les calculs sur les mesures. Aucun accès à l'interface ici.
+ */
+var SondeBoard = (function () {
+  'use strict';
+
+  const collator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
+  const byName = (a, b) => collator.compare(a.name, b.name);
+
+  function netKind(name) {
+    if (!name || /^(NC|N\/C|UNCONNECTED|NO_?CONNECT)$/i.test(name) || /^NC[@_]/i.test(name)) return 'nc';
+    if (/^[ADPSC]?GND([_\-\d].*)?$/i.test(name) || /^VSS[A-Z]?$/i.test(name) || /^GND/i.test(name)) return 'gnd';
+    if (/^(\+|PP|VCC|VDD|VIN|VBAT|VBUS|VSYS|VCORE|V\d|\d+V)/i.test(name)) return 'pwr';
+    return 'sig';
+  }
+
+  // Les fichiers donnent la diode en millivolts entiers, ou OL.
+  function fileDiode(v) {
+    const t = String(v === undefined || v === null ? '' : v).trim().replace(/\.$/, '');
+    if (/^O\.?L$/i.test(t)) return 'OL';
+    return /^\d+$/.test(t) ? (parseInt(t, 10) / 1000).toFixed(3).replace('.', ',') : '';
+  }
+
+  // Distance à la broche la plus proche, dans un même composant.
+  function nearest(pins) {
+    const s = pins.slice().sort((a, b) => a.x - b.x);
+    for (let i = 0; i < s.length; i++) {
+      let best = s[i].near === undefined ? Infinity : s[i].near;
+      for (let j = i + 1; j < s.length && s[j].x - s[i].x < Math.max(best, s[j].near || 0, 1e-9) + 1e-9; j++) {
+        const d = Math.hypot(s[j].x - s[i].x, s[j].y - s[i].y);
+        if (d < 0.01) continue;
+        if (d < best) best = d;
+        if (s[j].near === undefined || d < s[j].near) s[j].near = d;
+      }
+      s[i].near = best;
+    }
+  }
+
+  function radii(pins) {
+    nearest(pins);
+    for (const p of pins) {
+      const near = Number.isFinite(p.near) ? p.near : 60;
+      const guess = pins.length === 2 ? Math.min(near * 0.27, 60) : Math.min(near * 0.33, 40);
+      p.r = Math.max(2, Math.min(p.r > 0 ? p.r : guess, near * 0.45));
+      delete p.near;
+    }
+  }
+
+  function hull(pts) {
+    const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const half = (list) => {
+      const h = [];
+      for (const q of list) {
+        while (h.length > 1 && cross(h[h.length - 2], h[h.length - 1], q) <= 1e-9) h.pop();
+        h.push(q);
+      }
+      h.pop();
+      return h;
+    };
+    return half(p).concat(half(p.reverse()));
+  }
+
+  function rectAt(pts, ux, uy) {
+    let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+    for (const [x, y] of pts) {
+      const a = x * ux + y * uy;
+      const b = -x * uy + y * ux;
+      if (a < a0) a0 = a;
+      if (a > a1) a1 = a;
+      if (b < b0) b0 = b;
+      if (b > b1) b1 = b;
+    }
+    return { a0, a1, b0, b1, ux, uy, area: (a1 - a0) * (b1 - b0) };
+  }
+
+  // Contour d'un composant : plus petit rectangle, droit ou incliné, autour de ses broches.
+  function partBox(pins) {
+    // Rayon médian : une grosse pastille centrale ne doit pas gonfler le cadre.
+    const r = pins.map((p) => p.r).sort((a, b) => a - b)[pins.length >> 1] || 10;
+    const pts = pins.map((p) => [p.x, p.y]);
+    let best = rectAt(pts, 1, 0);
+    let margin = r * 1.5;
+    if (pins.length > 1) {
+      const h = hull(pts);
+      const flat = h.length <= 2;
+      for (let i = 0; i < h.length; i++) {
+        const q = h[(i + 1) % h.length];
+        const dx = q[0] - h[i][0];
+        const dy = q[1] - h[i][1];
+        const d = Math.hypot(dx, dy);
+        if (d < 0.01) continue;
+        const c = rectAt(pts, dx / d, dy / d);
+        const tilt = Math.min(Math.abs(dx), Math.abs(dy)) / d;
+        if (tilt < 0.02) continue;
+        if (flat || c.area < best.area * 0.95) best = c;
+      }
+    } else margin = r * 1.4;
+    const { ux, uy } = best;
+    const a0 = best.a0 - margin, a1 = best.a1 + margin, b0 = best.b0 - margin, b1 = best.b1 + margin;
+    const at = (a, b) => [a * ux - b * uy, a * uy + b * ux];
+    return [at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1)];
+  }
+
+  // Remet bout à bout les segments du contour pour pouvoir le remplir.
+  function loops(segs) {
+    const left = segs.filter((s) => s[0] !== s[2] || s[1] !== s[3]);
+    const out = [];
+    const near = (ax, ay, bx, by) => Math.abs(ax - bx) + Math.abs(ay - by) < 2;
+    while (left.length) {
+      const s = left.shift();
+      const path = [[s[0], s[1]], [s[2], s[3]]];
+      for (;;) {
+        const [ex, ey] = path[path.length - 1];
+        if (path.length > 2 && near(ex, ey, path[0][0], path[0][1])) break;
+        const i = left.findIndex((q) => near(q[0], q[1], ex, ey) || near(q[2], q[3], ex, ey));
+        if (i < 0) break;
+        const q = left.splice(i, 1)[0];
+        path.push(near(q[0], q[1], ex, ey) ? [q[2], q[3]] : [q[0], q[1]]);
+      }
+      out.push(path);
+    }
+    return out;
+  }
+
+  function build(raw, fileName) {
+    const board = { fileName, format: raw.format, parts: [], pins: [], nets: [], netByName: new Map(), partByName: new Map(), outline: [], outlineGuessed: false, flat: raw.flat, diodes: 0 };
+
+    const netFor = (name) => {
+      const key = netKind(name) === 'nc' ? '' : name;
+      let net = board.netByName.get(key);
+      if (!net) {
+        net = { name: key || 'Non connecté', key, kind: netKind(name), pins: [], traces: [], vias: [], diode: '' };
+        board.netByName.set(key, net);
+      }
+      return net;
+    };
+
+    const tmp = raw.parts.map((p) => ({
+      name: p.name || '?', side: p.side || 'T', mount: p.mount || 'smd',
+      value: (p.value || '').trim(), desc: (p.desc || '').trim(), pkg: p.pkg || '', pins: [], box: null, core: null,
+    }));
+    const addPin = (src, part, side) => {
+      const pin = { x: src.x, y: src.y, r: src.r || 0, side, part, net: null, num: src.num || '', name: src.name || '', test: !part, order: 0, diode: fileDiode(src.diode) };
+      pin.net = netFor(src.net);
+      pin.net.pins.push(pin);
+      board.pins.push(pin);
+      if (part) {
+        part.pins.push(pin);
+        pin.order = part.pins.length;
+      }
+      return pin;
+    };
+    for (const p of raw.pins) {
+      const part = tmp[p.part];
+      // Les faux composants « ... » servent seulement à porter les points de test.
+      const real = part && !part.name.startsWith('...');
+      addPin(p, real ? part : null, p.side || (part ? part.side : 'T'));
+    }
+    const taken = new Set(board.pins.map((p) => Math.round(p.x) + ',' + Math.round(p.y)));
+    for (const n of raw.nails) {
+      if (n.via || taken.has(Math.round(n.x) + ',' + Math.round(n.y))) continue;
+      addPin(n, null, n.side || 'T');
+    }
+    for (const [name, list] of raw.traces) netFor(name).traces = list;
+    for (const [name, list] of raw.vias) netFor(name).vias = list;
+
+    for (const part of tmp) {
+      if (!part.pins.length) continue;
+      radii(part.pins);
+      part.box = partBox(part.pins);
+      // Grosse pastille centrale (dissipation des QFN) : le nom se place autour.
+      const cx = (part.box[0][0] + part.box[2][0]) / 2;
+      const cy = (part.box[0][1] + part.box[2][1]) / 2;
+      part.core = part.pins.length > 4 ? part.pins.find((p) => p.r > 25 && Math.hypot(p.x - cx, p.y - cy) < p.r * 0.5) || null : null;
+      board.parts.push(part);
+      if (!board.partByName.has(part.name)) board.partByName.set(part.name, part);
+    }
+    for (const p of board.pins) if (p.test) p.r = p.r > 0 ? Math.min(p.r, 30) : 9;
+
+    if (!board.pins.length) return null;
+
+    board.nets = [...board.netByName.values()].filter((n) => n.pins.length);
+    // Référence d'un net : la valeur de diode la plus fréquente sur ses broches.
+    for (const net of board.nets) {
+      const votes = new Map();
+      for (const p of net.pins) if (p.diode) votes.set(p.diode, (votes.get(p.diode) || 0) + 1);
+      if (raw.netDiodes && raw.netDiodes.has(net.name)) votes.set(fileDiode(raw.netDiodes.get(net.name)), Infinity);
+      if (net.kind === 'nc') continue;
+      let best = 0;
+      for (const [v, n] of votes) {
+        if (n <= best) continue;
+        best = n;
+        net.diode = v;
+      }
+      if (net.diode) board.diodes++;
+    }
+    board.parts.sort(byName);
+    board.nets.sort(byName);
+
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const grow = (x, y) => {
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    };
+    for (const p of board.pins) {
+      grow(p.x - p.r, p.y - p.r);
+      grow(p.x + p.r, p.y + p.r);
+    }
+    for (const part of board.parts) for (const c of part.box) grow(c[0], c[1]);
+    board.outline = loops(raw.segs);
+    if (!board.outline.length) {
+      const m = Math.max(x1 - x0, y1 - y0) * 0.015 + 20;
+      board.outline = [[[x0 - m, y0 - m], [x1 + m, y0 - m], [x1 + m, y1 + m], [x0 - m, y1 + m], [x0 - m, y0 - m]]];
+      board.outlineGuessed = true;
+    }
+    for (const path of board.outline) for (const [x, y] of path) grow(x, y);
+    board.bounds = { x0, y0, x1, y1 };
+    return board;
+  }
+
+  function load(bytes, fileName, keys) {
+    const board = build(SondeParsers.parseRaw(bytes, fileName, keys), fileName);
+    if (!board) throw new SondeParsers.BoardError('Le fichier est reconnu, mais il ne contient aucune broche. Il est sans doute incomplet.');
+    board.id = fingerprint(bytes);
+    return board;
+  }
+
+  // Empreinte du contenu : retrouve les mesures même si le fichier est renommé.
+  function fingerprint(bytes) {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (let i = 0; i < bytes.length; i++) {
+      a = Math.imul(a ^ bytes[i], 2654435761);
+      b = Math.imul(b ^ bytes[i], 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  }
+
+  // Pour un composant à deux nets, le net situé de l'autre côté.
+  function across(part, net) {
+    let other = null;
+    for (const p of part.pins) {
+      if (p.net === net) continue;
+      if (p.net.kind === 'nc') return null;
+      if (other && other !== p.net) return null;
+      other = p.net;
+    }
+    return other;
+  }
+
+  // --------------------------------------------------------------- mesures
+
+  const MODES = {
+    d: { label: 'Diode', unit: 'V', tol: 0.1, floor: 0.015, low: 0.02 },
+    v: { label: 'Tension', unit: 'V', tol: 0.05, floor: 0.03, low: null },
+    o: { label: 'Résistance', unit: 'Ω', tol: 0.15, floor: 1, low: 2 },
+  };
+
+  // Accepte 0,452 / 452m / 4k7 / 10 kΩ / OL. Renvoie un nombre, Infinity (OL) ou null.
+  function readValue(text, mode) {
+    const t = String(text || '').trim().replace(/\s+/g, '').replace(/,/g, '.').replace(/(ohms?|Ω|Ω|V)$/i, '');
+    if (!t) return null;
+    if (/^(O\.?L\.?|1\.|∞|inf)$/i.test(t)) return Infinity;
+    const mult = { m: 1e-3, u: 1e-6, 'µ': 1e-6, k: 1e3, K: 1e3, M: 1e6, R: 1, r: 1 };
+    let m = /^(-?\d+)([kKMRr])(\d+)$/.exec(t);
+    if (m) return parseFloat(m[1] + '.' + m[3]) * mult[m[2]];
+    m = /^(-?\d*\.?\d+)([muµkKMRr]?)$/.exec(t);
+    if (!m) return null;
+    let v = parseFloat(m[1]) * (m[2] ? mult[m[2]] : 1);
+    // Beaucoup de multimètres affichent la diode en millivolts.
+    if (mode === 'd' && !m[2] && Math.abs(v) > 5) v /= 1000;
+    return v;
+  }
+
+  function showValue(v, mode) {
+    if (v === null || v === undefined) return '';
+    if (v === Infinity) return 'OL';
+    const f = (x, d) => x.toFixed(d).replace('.', ',');
+    if (mode === 'o') {
+      if (Math.abs(v) >= 1e6) return f(v / 1e6, 2) + ' MΩ';
+      if (Math.abs(v) >= 1e3) return f(v / 1e3, 2) + ' kΩ';
+      return f(v, Math.abs(v) < 10 ? 2 : 1) + ' Ω';
+    }
+    return f(v, 3) + ' V';
+  }
+
+  // Compare une mesure à sa référence. state : '', 'ok', 'bad' ou 'warn'.
+  function judge(entry, mode, kind) {
+    const rule = MODES[mode];
+    const m = readValue(entry && entry.m, mode);
+    const r = readValue(entry && entry.r, mode);
+    if (m === null) return { state: '', text: entry && entry.m ? 'Valeur illisible' : '' };
+    const low = rule.low !== null && Math.abs(m) <= rule.low && kind !== 'gnd';
+    if (r === null) {
+      if (low) return { state: 'warn', text: 'Proche de zéro : court-circuit possible' };
+      return { state: '', text: 'Sans référence' };
+    }
+    if (m === Infinity || r === Infinity) {
+      if (m === r) return { state: 'ok', text: 'Conforme' };
+      return { state: 'bad', text: m === Infinity ? 'Ligne ouverte' : 'Devrait être OL' };
+    }
+    const gap = Math.abs(m - r);
+    if (gap <= Math.max(Math.abs(r) * rule.tol, rule.floor)) return { state: 'ok', text: 'Conforme' };
+    if (low) return { state: 'bad', text: 'Court-circuit probable' };
+    if (r === 0) return { state: 'bad', text: 'Écart avec la référence' };
+    const pct = Math.round(((m - r) / Math.abs(r)) * 100);
+    return { state: 'bad', text: 'Écart de ' + (pct > 0 ? '+' : '−') + Math.abs(pct) + ' %' };
+  }
+
+  // Tableau repère / valeur, en CSV ou collé depuis un tableur.
+  function readBOM(text) {
+    const rows = text.split(/\r\n|\n|\r/).filter((l) => l.trim());
+    if (!rows.length) return new Map();
+    const count = (c) => rows[0].split(c).length;
+    const sep = ['\t', ';', ','].sort((a, b) => count(b) - count(a))[0];
+    const split = (line) => {
+      const out = [];
+      let cell = '';
+      let quoted = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (quoted) {
+          if (c === '"' && line[i + 1] === '"') cell += line[++i];
+          else if (c === '"') quoted = false;
+          else cell += c;
+        } else if (c === '"') quoted = true;
+        else if (c === sep) {
+          out.push(cell.trim());
+          cell = '';
+        } else cell += c;
+      }
+      out.push(cell.trim());
+      return out;
+    };
+    const table = rows.map(split);
+    const head = table[0].map((s) => s.toLowerCase());
+    let ref = head.findIndex((s) => /^(ref|r[ée]f|refdes|reference|r[ée]f[ée]rences?|designators?|rep[èe]re|location)/.test(s));
+    let val = head.findIndex((s) => /^(val|value|valeur|comment)/.test(s));
+    const titled = ref >= 0 && val >= 0;
+    if (!titled) {
+      ref = 0;
+      val = 1;
+    }
+    const out = new Map();
+    for (const row of table.slice(titled ? 1 : 0)) {
+      if (!row[val]) continue;
+      for (const name of (row[ref] || '').split(/[\s,;]+/)) if (name) out.set(name, row[val]);
+    }
+    return out;
+  }
+
+  return { load, build, across, netKind, readValue, showValue, judge, readBOM, fingerprint, MODES, collator };
+})();
+</script>
+<script>
+/* Carte de démonstration : une petite console de jeu inventée, écrite au
+ * format GenCAD. Elle ne reproduit aucun produit existant.
+ */
+var SondeDemo = (function () {
+  'use strict';
+
+  const W = 5200;
+  const H = 3400;
+
+  function file() {
+    const shapes = new Map();
+    const comps = [];
+    const devices = new Map();
+    const nodes = new Map();
+    const tests = [];
+
+    const shape = (name, pins) => { if (!shapes.has(name)) shapes.set(name, pins); return name; };
+    const two = (name, d, stack) => shape(name, [['1', stack, -d, 0], ['2', stack, d, 0]]);
+    const row = (n, pitch, stack) => shape('CONN' + n + 'P' + pitch + stack, Array.from({ length: n }, (_, i) => [String(i + 1), stack, (i - (n - 1) / 2) * pitch, 0]));
+    const qfn = (n, pitch) => {
+      const side = n / 4;
+      const h = (side * pitch) / 2 + 20;
+      const at = (i) => (i - (side - 1) / 2) * pitch;
+      const pins = [];
+      for (let k = 0; k < n; k++) {
+        const i = k % side;
+        const s = Math.floor(k / side);
+        pins.push([String(k + 1), 'P12', ...[[-h, -at(i)], [at(i), -h], [h, at(i)], [-at(i), h]][s]]);
+      }
+      pins.push([String(n + 1), 'P60', 0, 0]);
+      return shape('QFN' + n, pins);
+    };
+    const ROWS = 'ABCDEFGHJKLMNPRTUVWY';
+    const bga = (nx, ny, pitch) => {
+      const pins = [];
+      for (let r = 0; r < ny; r++) for (let c = 0; c < nx; c++) pins.push([ROWS[r] + (c + 1), 'P16', (c - (nx - 1) / 2) * pitch, ((ny - 1) / 2 - r) * pitch]);
+      return shape('BGA' + nx * ny, pins);
+    };
+    const C04 = two('0402', 19, 'P18');
+    const C06 = two('0603', 30, 'P30');
+    const C12 = two('1206', 62, 'P50');
+    const IND = two('IND', 110, 'P80');
+    const SO8 = shape('SO8', [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), 'P24', n < 5 ? -106 : 106, n < 5 ? 125 - n * 50 : n * 50 - 325]));
+
+    const add = (name, form, x, y, rot, value, nets, side) => {
+      comps.push({ name, form, x, y, rot, side: side || 'TOP', value });
+      devices.set('D_' + name, value);
+      shapes.get(form).forEach((pin, i) => {
+        const net = nets[i];
+        if (!net) return;
+        if (!nodes.has(net)) nodes.set(net, []);
+        nodes.get(net).push(name + ' ' + pin[0]);
+      });
+    };
+    const count = {};
+    const next = (p) => p + (count[p] = (count[p] || (p === 'C' ? 1000 : 100)) + 1);
+    // Remplit les broches restantes d'une puce avec des masses et des NC.
+    const fill = (n, nets) => Array.from({ length: n }, (_, i) => nets[i] || (i % 5 === 0 ? 'GND' : ''));
+
+    // Entrée USB-C, fusible, interrupteur, chargeur.
+    add('J1', row(12, 30, 'P16'), 110, 2700, 90, 'USB-C', ['GND', 'VBUS_IN', 'USB_CC1', 'USB_DP', 'USB_DN', 'USB_SBU1', 'USB_SBU2', 'USB_DN', 'USB_DP', 'USB_CC2', 'VBUS_IN', 'GND']);
+    add('F1', C12, 420, 2800, 0, '5A 32V', ['VBUS_IN', 'VBUS_FUSED']);
+    add('D1', C06, 420, 2560, 0, 'TVS 22V', ['GND', 'VBUS_IN']);
+    add('Q1', SO8, 760, 2700, 0, 'NMOS 30V', ['VBUS_FUSED', 'VBUS_FUSED', 'VBUS_FUSED', 'CHG_ACGATE', 'VBUS_CHG', 'VBUS_CHG', 'VBUS_CHG', 'VBUS_CHG']);
+    add('U2', qfn(32, 20), 1200, 2700, 0, 'Chargeur USB-C', [...fill(32, ['VBUS_CHG', 'VBUS_CHG', 'CHG_ACGATE', 'SW_CHG', 'SW_CHG', '', 'VSYS', 'VSYS', 'VBAT', 'VBAT', '', 'I2C0_SDA', 'I2C0_SCL', 'CHG_INT_L', 'USB_CC1', '', 'USB_CC2', 'BAT_NTC', 'CHG_REGN']), 'GND']);
+    add('L1', IND, 1640, 2700, 0, '2,2 µH', ['SW_CHG', 'VSYS']);
+    add('J2', row(6, 60, 'P30'), 110, 1800, 90, 'Batterie', ['VBAT', 'VBAT', 'BAT_NTC', 'BAT_ID', 'GND', 'GND']);
+    for (let i = 0; i < 4; i++) add(next('C'), C06, 1060 + i * 80, 2400, 90, '10 µF', [i < 2 ? 'VBUS_CHG' : 'CHG_REGN', 'GND']);
+    for (let i = 0; i < 5; i++) add(next('C'), C06, 1500 + i * 80, 2400, 90, '22 µF', ['VSYS', 'GND']);
+    for (let i = 0; i < 3; i++) add(next('C'), C06, 330 + i * 80, 1800, 90, '10 µF', ['VBAT', 'GND']);
+
+    // Alimentation générale : une bobine par tension.
+    add('U3', qfn(48, 20), 1050, 1600, 0, 'PMIC', [...fill(48, ['VSYS', 'VSYS', 'SW_3V3', 'SW_3V3', 'VSYS', '', 'SW_1V8', 'SW_1V8', 'VSYS', 'SW_1V1', 'SW_1V1', 'VSYS', 'SW_CORE', 'SW_CORE', 'SW_CORE', '', 'VSYS', 'PP3V3', 'PP1V8', 'PP1V1', 'PP_CORE', '', 'PMIC_EN', 'PMIC_PGOOD', 'I2C0_SDA', 'I2C0_SCL', 'PMIC_INT_L', 'SYS_RESET_L', 'PWR_BTN_L']), 'GND']);
+    [['L2', 'SW_3V3', 'PP3V3', '1 µH'], ['L3', 'SW_1V8', 'PP1V8', '1 µH'], ['L4', 'SW_1V1', 'PP1V1', '0,47 µH'], ['L5', 'SW_CORE', 'PP_CORE', '0,22 µH']].forEach(([name, a, b, value], i) => {
+      const x = 600 + i * 300;
+      add(name, IND, x, 1050, 270, value, [a, b]);
+      for (let k = 0; k < 3; k++) add(next('C'), C06, x - 80 + k * 80, 760, 90, '22 µF', [b, 'GND']);
+    });
+
+    // Mémoire, stockage et flash.
+    const ram = (n) => {
+      const nets = [];
+      for (let i = 0; i < 117; i++) nets.push(i % 4 === 0 ? 'GND' : i % 9 === 0 ? 'PP1V1' : i % 13 === 0 ? 'PP1V8' : i % 4 === 1 && nets.filter((x) => /DQ/.test(x)).length < 16 ? 'DDR' + n + '_DQ' + nets.filter((x) => /DQ/.test(x)).length : i % 4 === 2 && nets.filter((x) => /_CA/.test(x)).length < 10 ? 'DDR' + n + '_CA' + nets.filter((x) => /_CA/.test(x)).length : '');
+      return nets;
+    };
+    add('U4', bga(9, 13, 32), 2450, 2650, 0, 'LPDDR4 16 Gb', ram(0));
+    add('U5', bga(9, 13, 32), 2950, 2650, 0, 'LPDDR4 16 Gb', ram(1));
+    const emmc = Array.from({ length: 196 }, (_, i) => (i % 7 === 0 ? 'GND' : i % 23 === 0 ? 'PP3V3' : i % 19 === 0 ? 'PP1V8' : ''));
+    ['EMMC_CLK', 'EMMC_CMD', 'EMMC_RST_L', 'EMMC_DS', ...Array.from({ length: 8 }, (_, i) => 'EMMC_D' + i)].forEach((n, i) => { emmc[58 + i * 6] = n; });
+    add('U6', bga(14, 14, 20), 3700, 2650, 0, 'eMMC 64 Go', emmc);
+    add('U7', SO8, 3650, 2000, 0, 'Flash SPI 16 Mo', ['SPI_CS_L', 'SPI_MISO', 'SPI_WP_L', 'GND', 'SPI_MOSI', 'SPI_CLK', 'SPI_HOLD_L', 'PP1V8']);
+
+    // Sortie vidéo.
+    const lanes = ['D2_P', 'D2_N', 'D1_P', 'D1_N', 'D0_P', 'D0_N', 'CK_P', 'CK_N'];
+    add('U8', qfn(40, 20), 3950, 1150, 0, 'Répéteur HDMI', [...fill(40, [...lanes.map((n) => 'SOC_HDMI_' + n), '', 'PP3V3', ...Array(10).fill(''), ...lanes.map((n) => 'HDMI_AC_' + n), 'PP3V3', 'PP1V1', 'HDMI_SDA', 'HDMI_SCL', 'HDMI_HPD', 'I2C1_SDA', 'I2C1_SCL']), 'GND']);
+    lanes.forEach((n, i) => add(next('C'), C04, 4450, 960 + i * 55, 0, '100 nF', ['HDMI_AC_' + n, 'HDMI_' + n]));
+    add('J3', row(19, 22, 'P12'), 5090, 1150, 90, 'HDMI', ['HDMI_D2_P', 'GND', 'HDMI_D2_N', 'HDMI_D1_P', 'GND', 'HDMI_D1_N', 'HDMI_D0_P', 'GND', 'HDMI_D0_N', 'HDMI_CK_P', 'GND', 'HDMI_CK_N', 'HDMI_CEC', '', 'HDMI_SCL', 'HDMI_SDA', 'GND', 'PP5V_HDMI', 'HDMI_HPD']);
+    add('F2', C06, 4800, 760, 0, '0,5 A', ['PP5V', 'PP5V_HDMI']);
+
+    // Sans fil, horloges, son, connecteurs.
+    add('U9', qfn(48, 20), 4550, 2600, 0, 'Wi-Fi / Bluetooth', [...fill(48, ['PP3V3', 'PP1V8', 'SDIO_CLK', 'SDIO_CMD', 'SDIO_D0', 'SDIO_D1', 'SDIO_D2', 'SDIO_D3', 'WIFI_EN', 'BT_EN', '', 'WIFI_XIN', 'WIFI_XOUT', 'RF_ANT0', 'BT_UART_TX', '', 'BT_UART_RX']), 'GND']);
+    add('Y2', C12, 4550, 2180, 0, '26 MHz', ['WIFI_XIN', 'WIFI_XOUT']);
+    add('J6', row(2, 50, 'P24'), 5000, 2900, 0, 'Antenne', ['RF_ANT0', 'GND']);
+    add('Y1', C12, 2700, 1210, 0, '24 MHz', ['SOC_XIN', 'SOC_XOUT']);
+    add('U10', qfn(32, 20), 2050, 500, 0, 'Codec audio', [...fill(32, ['PP1V8', 'PP3V3', 'I2S_BCLK', 'I2S_LRCK', 'I2S_DOUT', '', 'I2S_DIN', 'I2C1_SDA', 'I2C1_SCL', 'SPK_L_P', '', 'SPK_L_N', 'SPK_R_P', 'SPK_R_N', 'CODEC_RST_L']), 'GND']);
+    add('J7', row(4, 60, 'P30'), 2050, 130, 0, 'Haut-parleurs', ['SPK_L_P', 'SPK_L_N', 'SPK_R_P', 'SPK_R_N']);
+    add('J5', row(20, 20, 'P12'), 2900, 120, 0, 'Nappe boutons', ['GND', 'PP3V3', 'PWR_BTN_L', 'VOL_UP_L', 'VOL_DN_L', 'JOY_LX', 'JOY_LY', 'JOY_RX', 'JOY_RY', 'BTN_ROW0', 'BTN_ROW1', 'BTN_ROW2', 'BTN_COL0', 'BTN_COL1', 'BTN_COL2', 'LED_PWM', 'I2C1_SDA', 'I2C1_SCL', 'PP3V3', 'GND']);
+    add('J4', row(4, 100, 'T35'), 4300, 160, 0, 'Ventilateur', ['GND', 'PP5V', 'FAN_TACH', 'FAN_PWM']);
+    add('U11', SO8, 4700, 420, 0, 'Élévateur 5 V', ['VSYS', 'BOOST_EN', 'GND', 'SW_5V', 'SW_5V', 'PP5V', 'PP5V', 'BOOST_FB']);
+
+    // Résistances de tirage et de liaison.
+    const pulls = [['I2C0_SDA', 'PP1V8', '2,2 kΩ'], ['I2C0_SCL', 'PP1V8', '2,2 kΩ'], ['I2C1_SDA', 'PP3V3', '4,7 kΩ'], ['I2C1_SCL', 'PP3V3', '4,7 kΩ'], ['PMIC_INT_L', 'PP1V8', '10 kΩ'], ['CHG_INT_L', 'PP1V8', '10 kΩ'], ['SYS_RESET_L', 'PP1V8', '10 kΩ'], ['PMIC_PGOOD', 'PP1V8', '100 kΩ'], ['SPI_WP_L', 'PP1V8', '10 kΩ'], ['SPI_HOLD_L', 'PP1V8', '10 kΩ'], ['EMMC_CMD', 'PP1V8', '47 kΩ'], ['EMMC_RST_L', 'PP1V8', '10 kΩ'], ['PWR_BTN_L', 'PP3V3', '100 kΩ'], ['VOL_UP_L', 'PP3V3', '100 kΩ'], ['VOL_DN_L', 'PP3V3', '100 kΩ'], ['WIFI_EN', 'GND', '100 kΩ'], ['BT_EN', 'GND', '100 kΩ'], ['BOOST_FB', 'GND', '11 kΩ'], ['BOOST_FB', 'PP5V', '82 kΩ'], ['BAT_ID', 'PP1V8', '10 kΩ']];
+    pulls.forEach(([a, b, value], i) => add(next('R'), C04, 3260 + (i % 10) * 45, i < 10 ? 1560 : 1440, 90, value, [a, b]));
+    for (let i = 0; i < 8; i++) add(next('C'), C04, 2430 + i * 75, 2330, 90, '1 µF', [i % 2 ? 'PP1V1' : 'PP1V8', 'GND']);
+    for (let i = 0; i < 6; i++) add(next('C'), C04, 3560 + i * 55, 2380, 90, '1 µF', [i % 2 ? 'PP3V3' : 'PP1V8', 'GND']);
+    for (let i = 0; i < 5; i++) add(next('C'), C04, 3850 + i * 50, 830, 90, '100 nF', [i % 2 ? 'PP1V1' : 'PP3V3', 'GND']);
+    for (let i = 0; i < 5; i++) add(next('C'), C04, 1960 + i * 50, 760, 90, '1 µF', [i % 2 ? 'PP1V8' : 'PP3V3', 'GND']);
+
+    // Processeur : alimentations au centre, signaux autour.
+    const own = /^(SW_|VBUS|VBAT|VSYS|PP|GND|CHG_ACGATE|CHG_REGN|BAT_|HDMI_AC|HDMI_D|HDMI_C[KE]|RF_|WIFI_X|SPK_|BOOST_FB|USB_CC|USB_SBU)/;
+    const signals = [...nodes.keys()].filter((n) => !own.test(n)).sort();
+    const balls = [];
+    for (let r = 0; r < 20; r++) {
+      for (let c = 0; c < 20; c++) {
+        const ring = Math.min(r, c, 19 - r, 19 - c);
+        if (ring >= 6) balls.push((r + c) % 2 ? 'PP_CORE' : 'GND');
+        else if (ring >= 4) balls.push((r * 3 + c) % 4 === 0 ? 'PP1V1' : (r + c) % 3 === 0 ? 'PP1V8' : 'GND');
+        else balls.push(null);
+      }
+    }
+    const free = balls.map((b, i) => (b === null ? i : -1)).filter((i) => i >= 0);
+    signals.forEach((n, i) => { balls[free[Math.floor((i * free.length) / signals.length)]] = n; });
+    add('U1', bga(20, 20, 32), 2700, 1750, 0, 'Processeur', balls.map((b, i) => b || (i % 3 === 0 ? 'GND' : '')));
+
+    // Dessous : découplage sous le processeur et points de test.
+    const rails = ['PP_CORE', 'PP_CORE', 'PP1V1', 'PP1V8'];
+    for (let r = 0; r < 6; r++) for (let c = 0; c < 9; c++) add(next('C'), C04, 2440 + c * 65, 1510 + r * 95, 90, r % 3 ? '4,7 µF' : '100 nF', [rails[(r + c) % 4], 'GND'], 'BOTTOM');
+    ['VBUS_IN', 'VBUS_CHG', 'VSYS', 'VBAT', 'PP5V', 'PP3V3', 'PP1V8', 'PP1V1', 'PP_CORE', 'SYS_RESET_L', 'PMIC_PGOOD', 'BT_UART_TX', 'BT_UART_RX', 'SPI_CLK', 'SPI_MOSI', 'SPI_MISO', 'SPI_CS_L', 'GND'].forEach((net, i) => {
+      tests.push('TESTPIN TP' + (i + 1) + ' ' + (900 + (i % 6) * 160) + ' ' + (2050 - Math.floor(i / 6) * 160) + ' ' + net + ' P40 BOTTOM');
+    });
+
+    // Écriture du fichier.
+    const pads = { P12: [12, 26], P16: [16, 16], P18: [18, 22], P24: [24, 50], P30: [30, 36], P40: [40, 40], P50: [50, 66], P60: [110, 110], P80: [80, 150], T35: [60, 60] };
+    const out = ['$HEADER', 'GENCAD 1.4', 'DRAWING "Console de démonstration"', 'UNITS USER 1000', '$ENDHEADER', '$BOARD'];
+    const edge = [[0, 120], [120, 0], [W - 120, 0], [W, 120], [W, 1900], [W - 160, 1980], [W - 160, 2240], [W, 2320], [W, H - 120], [W - 120, H], [2200, H], [2120, H - 240], [1500, H - 240], [1420, H], [120, H], [0, H - 120]];
+    edge.forEach((p, i) => out.push('LINE ' + p.join(' ') + ' ' + edge[(i + 1) % edge.length].join(' ')));
+    for (const [x, y] of [[200, 200], [W - 200, 200], [200, H - 200], [W - 200, H - 200], [2150, 1750]]) out.push(`CIRCLE ${x} ${y} 65`);
+    out.push('$ENDBOARD', '$PADS');
+    for (const [name, [w, h]] of Object.entries(pads)) out.push(`PAD ${name} RECTANGULAR -1`, `RECTANGLE ${-w / 2} ${-h / 2} ${w} ${h}`);
+    out.push('$ENDPADS', '$PADSTACKS');
+    for (const name of Object.keys(pads)) {
+      const drilled = name[0] === 'T';
+      out.push(`PADSTACK ${name} ${drilled ? 35 : 0}`, `PAD ${name} TOP 0 0`);
+      if (drilled) out.push(`PAD ${name} BOTTOM 0 0`);
+    }
+    out.push('$ENDPADSTACKS', '$SHAPES');
+    for (const [name, pins] of shapes) {
+      out.push('SHAPE ' + name);
+      for (const [num, stack, x, y] of pins) out.push(`PIN "${num}" ${stack} ${x} ${y} TOP 0 0`);
+    }
+    out.push('$ENDSHAPES', '$COMPONENTS');
+    for (const c of comps) {
+      out.push('COMPONENT ' + c.name, `PLACE ${c.x} ${c.y}`, 'LAYER ' + c.side, 'ROTATION ' + c.rot, `SHAPE ${c.form} ${c.side === 'BOTTOM' ? 'MIRRORY FLIP' : '0 0'}`, 'DEVICE D_' + c.name);
+    }
+    out.push('$ENDCOMPONENTS', '$DEVICES');
+    for (const [name, value] of devices) out.push('DEVICE ' + name, `VALUE "${value}"`);
+    out.push('$ENDDEVICES', '$SIGNALS');
+    for (const [net, list] of nodes) out.push('SIGNAL ' + net, ...list.map((n) => 'NODE ' + n));
+    out.push('$ENDSIGNALS', '$TESTPINS', ...tests, '$ENDTESTPINS');
+    return out.join('\r\n') + '\r\n';
+  }
+
+  // Mesures d'exemple, pour montrer les verdicts.
+  const measures = {
+    PP3V3: { d: { r: '0,412', m: '0,003' }, v: { r: '3,3', m: '0' }, note: 'Exemple : ligne en court-circuit' },
+    PP1V8: { d: { r: '0,385', m: '0,391' }, v: { r: '1,8', m: '1,79' } },
+    PP1V1: { d: { r: '0,214', m: '0,209' } },
+    I2C1_SDA: { d: { r: '0,498', m: '0,611' } },
+    VSYS: { d: { r: '0,467', m: '0,470' }, v: { r: '7,6', m: '7,58' } },
+  };
+
+  return { file, measures };
+})();
+</script>
+<script>
+/* Interface : dessin de la carte, listes, détails et mesures. */
+(function () {
+  'use strict';
+
+  const { across, readValue, showValue, judge, readBOM, MODES } = SondeBoard;
+  const $ = (id) => document.getElementById(id);
+
+  // Les textes venant des fichiers passent toujours par textContent.
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'class') el.className = v;
+      else if (k in el && k !== 'list') el[k] = v;
+      else el.setAttribute(k, v);
+    }
+    for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c);
+    return el;
+  }
+  const plural = (n, one, many) => n.toLocaleString('fr') + ' ' + (n > 1 ? many : one);
+
+  const state = {
+    board: null,
+    data: null,
+    view: { x: 0, y: 0, scale: 0.1, rot: 0, side: 'T' },
+    sel: { part: null, pin: null, net: null },
+    hover: null,
+    back: [],
+    tab: 'parts',
+    limit: 300,
+    mode: 'd',
+    ghost: false,
+    links: true,
+    flagged: new Map(),
+    outlinePath: null,
+  };
+
+  // ------------------------------------------------------------ stockage
+
+  const store = {
+    get(key) {
+      try {
+        return JSON.parse(localStorage.getItem('sonde:' + key));
+      } catch (e) {
+        return null;
+      }
+    },
+    set(key, value) {
+      try {
+        localStorage.setItem('sonde:' + key, JSON.stringify(value));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    },
+  };
+
+  let saveTimer = 0;
+  let warned = false;
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 250);
+  }
+  function saveNow() {
+    clearTimeout(saveTimer);
+    if (!state.board || !state.data) return;
+    if (!store.set('carte:' + state.board.id, state.data) && !warned) {
+      warned = true;
+      notice('Ce navigateur n’enregistre pas les mesures. Exporte-les avant de fermer.');
+    }
+  }
+  addEventListener('pagehide', saveNow);
+
+  const netData = (net) => (net && state.data.nets[net.name]) || {};
+  const partData = (part) => (part && state.data.parts[part.name]) || {};
+  const valueOf = (part) => partData(part).value || part.value;
+
+  // Mesure d'un net, avec la référence du fichier si rien n'a été saisi.
+  function entryOf(net, mode) {
+    const e = netData(net)[mode] || {};
+    return { m: e.m || '', r: e.r || (mode === 'd' ? net.diode : '') };
+  }
+
+  function edit(kind, name, change) {
+    const box = state.data[kind];
+    const entry = box[name] || (box[name] = {});
+    change(entry);
+    const blank = (v) => !v || (typeof v === 'object' && Object.values(v).every((x) => !x));
+    for (const k of Object.keys(entry)) if (blank(entry[k])) delete entry[k];
+    if (!Object.keys(entry).length) delete box[name];
+    if (kind === 'nets') reflag();
+    save();
+    paint();
+  }
+
+  function verdicts(net) {
+    return Object.keys(MODES).map((mode) => Object.assign({ mode }, judge(entryOf(net, mode), mode, net.kind))).filter((v) => v.text && netData(net)[v.mode]);
+  }
+
+  function reflag() {
+    state.flagged = new Map();
+    for (const name of Object.keys(state.data.nets)) {
+      const net = findNet(name);
+      if (!net) continue;
+      const v = verdicts(net);
+      const worst = v.find((x) => x.state === 'bad') || v.find((x) => x.state === 'warn');
+      if (worst) state.flagged.set(net, worst);
+    }
+  }
+
+  const findNet = (name) => state.board.nets.find((n) => n.name === name);
+
+  // ------------------------------------------------------------ messages
+
+  let noticeTimer = 0;
+  function notice(text, stay) {
+    $('notice').textContent = text;
+    $('notice').hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { $('notice').hidden = true; }, stay ? 12000 : 5000);
+  }
+
+  function dialog(title, body, buttons) {
+    const d = $('dialog');
+    d.replaceChildren(h('form', { method: 'dialog' }, h('h2', {}, title), body,
+      h('div', { class: 'buttons' }, buttons.map((b) => h('button', {
+        type: b.main ? 'submit' : 'button', class: b.main ? 'primary' : '',
+        onclick: (e) => {
+          e.preventDefault();
+          if (!b.run || b.run() !== false) d.close();
+        },
+      }, b.label)))));
+    if (!d.open) d.showModal();
+  }
+
+  // ----------------------------------------------------------- ouverture
+
+  async function openFile(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (/\.json$/i.test(file.name)) return importMeasures(bytes);
+    if (/\.(csv|tsv)$/i.test(file.name)) return importValues(bytes);
+    openBytes(bytes, file.name);
+  }
+
+  function keys() {
+    const saved = store.get('cles') || {};
+    return { xzz: SondeCrypt.readKey(saved.xzz, 'xzz'), fz: SondeCrypt.readKey(saved.fz, 'fz') };
+  }
+
+  function openBytes(bytes, name, starter) {
+    let board;
+    try {
+      board = SondeBoard.load(bytes, name, keys());
+    } catch (e) {
+      if (e instanceof SondeParsers.KeyError) askKey(e.kind, e.wrong, () => openBytes(bytes, name));
+      else if (e instanceof SondeParsers.BoardError) dialog('Impossible d’ouvrir ' + name, h('p', {}, e.message), [{ label: 'Fermer', main: true }]);
+      else {
+        console.error(e);
+        dialog('Impossible d’ouvrir ' + name, h('p', {}, 'Le fichier est abîmé ou son format diffère de ce que Sonde connaît.'), [{ label: 'Fermer', main: true }]);
+      }
+      return;
+    }
+    saveNow();
+    state.board = board;
+    state.data = store.get('carte:' + board.id) || { app: 'sonde', version: 1, file: name, parts: {}, nets: Object.assign({}, starter) };
+    state.outlinePath = new Path2D();
+    for (const path of board.outline) {
+      path.forEach(([x, y], i) => (i ? state.outlinePath.lineTo(x, y) : state.outlinePath.moveTo(x, y)));
+      state.outlinePath.closePath();
+    }
+    state.sel = { part: null, pin: null, net: null };
+    state.back = [];
+    state.hover = null;
+    state.view.side = 'T';
+    state.view.rot = 0;
+    reflag();
+    document.body.classList.remove('empty');
+    document.title = name + ' – Sonde';
+    $('file-name').textContent = name;
+    $('file-info').textContent = `${board.format}, ${plural(board.parts.length, 'composant', 'composants')}, ${plural(board.nets.length, 'net', 'nets')}`
+      + (board.diodes ? `, ${plural(board.diodes, 'net avec sa diode de référence', 'nets avec leur diode de référence')}` : '');
+    $('sides').hidden = board.flat;
+    $('ghost').hidden = board.flat;
+    resize();
+    fit();
+    refresh();
+  }
+
+  function askKey(kind, wrong, then) {
+    const xzz = kind === 'xzz';
+    const saved = (store.get('cles') || {})[kind] || '';
+    const input = h(xzz ? 'input' : 'textarea', { value: saved, spellcheck: false, autocomplete: 'off', rows: 4, placeholder: xzz ? '16 caractères hexadécimaux' : '44 mots hexadécimaux' });
+    const error = h('p', { class: 'bad', role: 'alert' }, wrong ? 'La clé enregistrée ne correspond pas à ce fichier.' : '');
+    dialog(xzz ? 'Clé des fichiers .pcb (XZZ)' : 'Clé des fichiers .fz', h('div', {},
+      h('p', {}, xzz ? 'Dans les .pcb XZZ, les composants sont chiffrés. Entre ta clé pour les lire.' : 'Ce type de .fz est chiffré. Entre ta clé pour le lire.'),
+      h('p', { class: 'quiet' }, 'Sonde ne fournit pas de clé. La tienne est enregistrée sur cet ordinateur seulement.'),
+      h('label', { class: 'field' }, 'Clé', input), error),
+    [
+      { label: 'Annuler' },
+      saved && { label: 'Oublier la clé', run: () => { store.set('cles', Object.assign(store.get('cles') || {}, { [kind]: '' })); } },
+      {
+        label: then ? 'Ouvrir la carte' : 'Enregistrer la clé', main: true,
+        run: () => {
+          if (!SondeCrypt.readKey(input.value, kind)) {
+            error.textContent = xzz ? 'Il faut 16 caractères, de 0 à 9 et de A à F.' : 'Il faut 44 mots de 8 caractères au plus, de 0 à 9 et de A à F.';
+            return false;
+          }
+          store.set('cles', Object.assign(store.get('cles') || {}, { [kind]: input.value.trim() }));
+          if (then) setTimeout(then);
+          return true;
+        },
+      },
+    ].filter(Boolean));
+    input.focus();
+  }
+
+  // ------------------------------------------------------------ géométrie
+
+  const canvas = $('canvas');
+  const ctx = canvas.getContext('2d');
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+
+  function resize() {
+    const box = $('stage').getBoundingClientRect();
+    width = box.width;
+    height = box.height;
+    dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    paint();
+  }
+
+  // Coefficients carte -> écran. Le dessous est retourné autour de l'axe vertical.
+  function matrix() {
+    const { x, y, scale, rot, side } = state.view;
+    const m = side === 'B' ? -1 : 1;
+    const c = [1, 0, -1, 0][rot];
+    const s = [0, 1, 0, -1][rot];
+    const a = c * m * scale;
+    const b = s * m * scale;
+    const cc = s * scale;
+    const d = -c * scale;
+    return { a, b, c: cc, d, e: width / 2 - a * x - cc * y, f: height / 2 - b * x - d * y };
+  }
+  const toScreen = (m, x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
+  function toWorld(sx, sy) {
+    const m = matrix();
+    const det = m.a * m.d - m.b * m.c;
+    const dx = sx - m.e;
+    const dy = sy - m.f;
+    return [(m.d * dx - m.c * dy) / det, (m.a * dy - m.b * dx) / det];
+  }
+
+  function scaleFor(w, hh, pad) {
+    const turned = state.view.rot % 2;
+    return Math.min((width - pad * 2) / Math.max(turned ? hh : w, 1), (height - pad * 2) / Math.max(turned ? w : hh, 1));
+  }
+  function fit() {
+    const b = state.board.bounds;
+    go({ x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, scale: scaleFor(b.x1 - b.x0, b.y1 - b.y0, 28) });
+  }
+
+  let flight = 0;
+  function go(target) {
+    cancelAnimationFrame(flight);
+    const v = state.view;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) {
+      Object.assign(v, target);
+      paint();
+      return;
+    }
+    const from = { x: v.x, y: v.y, scale: v.scale };
+    const t0 = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / 220);
+      const k = 1 - Math.pow(1 - t, 3);
+      v.scale = from.scale * Math.pow(target.scale / from.scale, k);
+      v.x = from.x + (target.x - from.x) * k;
+      v.y = from.y + (target.y - from.y) * k;
+      draw();
+      if (t < 1) flight = requestAnimationFrame(step);
+    };
+    flight = requestAnimationFrame(step);
+  }
+
+  function zoomAt(sx, sy, factor) {
+    cancelAnimationFrame(flight);
+    const b = state.board.bounds;
+    const full = scaleFor(b.x1 - b.x0, b.y1 - b.y0, 0);
+    const [wx, wy] = toWorld(sx, sy);
+    state.view.scale = Math.max(full * 0.4, Math.min(20, state.view.scale * factor));
+    const [nx, ny] = toWorld(sx, sy);
+    state.view.x += wx - nx;
+    state.view.y += wy - ny;
+    paint();
+  }
+
+  // Amène un groupe de points à l'écran, en changeant de face si besoin.
+  function show(points, side, room) {
+    if (!state.board.flat && side && side !== 'O' && side !== state.view.side) state.view.side = side;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of points) {
+      x0 = Math.min(x0, x);
+      x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y);
+      y1 = Math.max(y1, y);
+    }
+    const b = state.board.bounds;
+    const full = scaleFor(b.x1 - b.x0, b.y1 - b.y0, 28);
+    go({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, scale: Math.max(full, Math.min(scaleFor(x1 - x0, y1 - y0, 40) * room, 3)) });
+  }
+
+  // --------------------------------------------------------------- dessin
+
+  const INK = {
+    T: { mask: '#14443b', body: '#1c5549', edge: '#0b2a24' },
+    B: { mask: '#1c3a58', body: '#274b6e', edge: '#102337' },
+    silk: '#c8dcd4', pwr: '#f0cd74', sig: '#cf9f45', gnd: '#7fa297', nc: '#55796f', hole: '#0c1c18',
+    lead: '#ff4a3d', fault: '#ff9d2e', white: '#ffffff',
+  };
+  const FONT = '"DIN Alternate", "Bahnschrift", "Avenir Next Condensed", "Segoe UI", sans-serif';
+  const TAU = Math.PI * 2;
+
+  let queued = false;
+  function paint() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      draw();
+    });
+  }
+
+  const onSide = (thing) => state.board.flat || thing.side === 'O' || thing.side === state.view.side;
+
+  function draw() {
+    const { board, view, sel } = state;
+    if (!board || !width) return;
+    const m = matrix();
+    const px = 1 / view.scale;
+    const ink = INK[view.side];
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.setTransform(dpr * m.a, dpr * m.b, dpr * m.c, dpr * m.d, dpr * m.e, dpr * m.f);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    ctx.fillStyle = ink.mask;
+    ctx.fill(state.outlinePath, 'evenodd');
+    ctx.strokeStyle = ink.edge;
+    ctx.lineWidth = Math.max(6, 1.5 * px);
+    ctx.stroke(state.outlinePath);
+
+    // Seul ce qui est à l'écran est dessiné.
+    const corners = [toWorld(0, 0), toWorld(width, height)];
+    const vx0 = Math.min(corners[0][0], corners[1][0]) - 60;
+    const vx1 = Math.max(corners[0][0], corners[1][0]) + 60;
+    const vy0 = Math.min(corners[0][1], corners[1][1]) - 60;
+    const vy1 = Math.max(corners[0][1], corners[1][1]) + 60;
+    const seen = (p) => p.x > vx0 && p.x < vx1 && p.y > vy0 && p.y < vy1;
+    const boxSeen = (b) => {
+      let l = true, r = true, d = true, u = true;
+      for (const [x, y] of b) {
+        l = l && x < vx0;
+        r = r && x > vx1;
+        d = d && y < vy0;
+        u = u && y > vy1;
+      }
+      return !(l || r || d || u);
+    };
+    const trace = (box) => {
+      ctx.moveTo(box[0][0], box[0][1]);
+      for (let i = 1; i < 4; i++) ctx.lineTo(box[i][0], box[i][1]);
+      ctx.closePath();
+    };
+    const dot = (p, r) => {
+      if (r * view.scale < 1.6) ctx.rect(p.x - r, p.y - r, r * 2, r * 2);
+      else {
+        ctx.moveTo(p.x + r, p.y);
+        ctx.arc(p.x, p.y, r, 0, TAU);
+      }
+    };
+
+    if (state.ghost && !board.flat) {
+      ctx.beginPath();
+      for (const p of board.parts) if (!onSide(p) && boxSeen(p.box)) trace(p.box);
+      ctx.strokeStyle = INK.silk;
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = px;
+      ctx.setLineDash([5 * px, 4 * px]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
+
+    const parts = board.parts.filter((p) => onSide(p) && boxSeen(p.box));
+    ctx.beginPath();
+    for (const p of parts) trace(p.box);
+    ctx.fillStyle = ink.body;
+    ctx.fill();
+    ctx.strokeStyle = INK.silk;
+    ctx.globalAlpha = 0.75;
+    ctx.lineWidth = Math.min(3, 1.1 * px);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    const pins = board.pins.filter((p) => onSide(p) && seen(p));
+    for (const kind of ['nc', 'gnd', 'sig', 'pwr']) {
+      ctx.beginPath();
+      for (const p of pins) if (p.net.kind === kind) dot(p, p.r);
+      ctx.fillStyle = INK[kind];
+      ctx.fill();
+    }
+
+    if (state.flagged.size) {
+      ctx.beginPath();
+      for (const net of state.flagged.keys()) {
+        if (net === sel.net) continue;
+        for (const p of net.pins) {
+          if (!onSide(p) || !seen(p)) continue;
+          const r = Math.max(p.r * 1.3, 4 * px);
+          ctx.moveTo(p.x + r, p.y);
+          ctx.arc(p.x, p.y, r, 0, TAU);
+        }
+      }
+      ctx.strokeStyle = INK.fault;
+      ctx.lineWidth = Math.max(p1(px), 2 * px);
+      ctx.stroke();
+    }
+
+    if (sel.net) drawNet(sel.net, sel.pin, { px, ink, seen, dot });
+    if (sel.part && onSide(sel.part)) {
+      ctx.beginPath();
+      trace(sel.part.box);
+      ctx.strokeStyle = INK.white;
+      ctx.lineWidth = 3 * px;
+      ctx.stroke();
+    }
+    const hov = state.hover;
+    if (hov) {
+      ctx.beginPath();
+      if (hov.pin) {
+        const r = Math.max(hov.pin.r * 1.25, 4 * px);
+        ctx.arc(hov.pin.x, hov.pin.y, r, 0, TAU);
+      } else trace(hov.part.box);
+      ctx.strokeStyle = INK.white;
+      ctx.lineWidth = 1.5 * px;
+      ctx.stroke();
+    }
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawLabels(m, parts, pins, ink);
+  }
+  const p1 = (px) => Math.min(5, 3 * px);
+
+  function drawNet(net, pin, { px, ink, seen, dot }) {
+    // Le reste de la carte s'assombrit pour faire ressortir le net.
+    ctx.fillStyle = ink.mask;
+    ctx.globalAlpha = 0.55;
+    ctx.fill(state.outlinePath, 'evenodd');
+    ctx.globalAlpha = 1;
+
+    ctx.strokeStyle = INK.lead;
+    if (net.traces.length) {
+      const t = net.traces;
+      ctx.beginPath();
+      for (let i = 0; i < t.length; i += 4) {
+        ctx.moveTo(t[i], t[i + 1]);
+        ctx.lineTo(t[i + 2], t[i + 3]);
+      }
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = Math.max(4, 1.5 * px);
+      ctx.stroke();
+      ctx.beginPath();
+      for (let i = 0; i < net.vias.length; i += 2) dot({ x: net.vias[i], y: net.vias[i + 1] }, Math.max(6, 2 * px));
+      ctx.fillStyle = INK.lead;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    } else if (state.links && net.kind !== 'nc' && net.kind !== 'gnd' && net.pins.length <= 400) {
+      const hub = pin || net.pins[0];
+      ctx.beginPath();
+      for (const p of net.pins) {
+        if (p === hub) continue;
+        ctx.moveTo(hub.x, hub.y);
+        ctx.lineTo(p.x, p.y);
+      }
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 1.2 * px;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    const size = (p) => Math.max(p.r * 1.15, 3.2 * px);
+    const far = net.pins.filter((p) => !onSide(p) && seen(p));
+    ctx.beginPath();
+    for (const p of far) {
+      ctx.moveTo(p.x + size(p), p.y);
+      ctx.arc(p.x, p.y, size(p), 0, TAU);
+    }
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 1.5 * px;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.beginPath();
+    for (const p of net.pins) if (onSide(p) && seen(p)) dot(p, size(p));
+    ctx.fillStyle = INK.lead;
+    ctx.fill();
+    ctx.strokeStyle = INK.white;
+    ctx.lineWidth = net.pins.length > 300 ? 0.6 * px : 1.2 * px;
+    ctx.stroke();
+
+    if (pin) {
+      ctx.beginPath();
+      ctx.arc(pin.x, pin.y, size(pin) + 5 * px, 0, TAU);
+      ctx.lineWidth = 2.5 * px;
+      ctx.stroke();
+    }
+  }
+
+  function drawLabels(m, parts, pins, ink) {
+    const { sel, view } = state;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+
+    // Numéro et net dans les broches, quand il y a la place.
+    if (view.scale * 40 > 9) {
+      let n = 0;
+      for (const p of pins) {
+        const r = p.r * view.scale;
+        if (r < 8 || ++n > 2500) continue;
+        const [x, y] = toScreen(m, p.x, p.y);
+        const hot = p.net === sel.net;
+        ctx.fillStyle = hot ? '#fff' : p.net.kind === 'nc' ? '#d5e4de' : '#14201d';
+        const num = p.num || (p.test ? '' : '#' + p.order);
+        const two = r > 15 && p.net.kind !== 'nc';
+        const line = (text, dy, max) => {
+          if (!text) return;
+          const size = Math.min(max, (r * 1.75) / (text.length * 0.56));
+          if (size < 5) return;
+          ctx.font = `600 ${size}px ${FONT}`;
+          ctx.fillText(text, x, y + dy);
+        };
+        line(num, two ? -r * 0.32 : 0, r * 0.95);
+        if (two) line(p.net.name, r * 0.36, r * 0.6);
+      }
+    }
+
+    for (const part of parts) {
+      const c = part.box.map(([x, y]) => toScreen(m, x, y));
+      const w = Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]);
+      const hh = Math.hypot(c[2][0] - c[1][0], c[2][1] - c[1][1]);
+      const long = Math.max(w, hh);
+      const short = Math.min(w, hh);
+      const size = Math.min(short * 0.62, (long * 0.92) / (part.name.length * 0.58), 26);
+      if (size < 7) continue;
+      const x = (c[0][0] + c[2][0]) / 2;
+      const y = (c[0][1] + c[2][1]) / 2;
+      const side = w >= hh ? [c[0], c[1]] : [c[1], c[2]];
+      let angle = Math.atan2(side[1][1] - side[0][1], side[1][0] - side[0][0]);
+      if (short > part.name.length * size * 0.6) angle = 0;
+      if (angle > Math.PI / 2 + 0.01) angle -= Math.PI;
+      if (angle <= -Math.PI / 2 + 0.01) angle += Math.PI;
+      // De près, les broches portent leurs propres textes : le nom s'efface.
+      const pinPx = part.pins[0].r * view.scale;
+      ctx.globalAlpha = part.pins.length > 2 && pinPx > 8 ? 0.35 : sel.net && part !== sel.part && !part.pins.some((p) => p.net === sel.net) ? 0.4 : 1;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.strokeStyle = ink.edge;
+      ctx.fillStyle = '#f4faf7';
+      const value = size > 9 && short > size * 2.3 ? valueOf(part) : '';
+      const line = (text, dy, s) => {
+        ctx.font = `600 ${s}px ${FONT}`;
+        ctx.lineWidth = Math.max(2, s * 0.22);
+        ctx.strokeText(text, 0, dy);
+        ctx.fillText(text, 0, dy);
+      };
+      const small = Math.min(size * 0.72, (long * 0.92) / (value.length * 0.52));
+      const core = part.core ? part.core.r * view.scale : 0;
+      if (core > 8) {
+        line(part.name, -core - size * 0.75, size);
+        if (value) line(value, core + size * 0.75, small);
+      } else {
+        line(part.name, value ? -size * 0.5 : 0, size);
+        if (value) line(value, size * 0.6, small);
+      }
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // -------------------------------------------------------------- pointeur
+
+  function inside(box, x, y) {
+    let sign = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = box[i];
+      const b = box[(i + 1) % 4];
+      const c = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+      if (c && sign && Math.sign(c) !== sign) return false;
+      if (c) sign = Math.sign(c);
+    }
+    return true;
+  }
+  const area = (b) => Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1]) * Math.hypot(b[2][0] - b[1][0], b[2][1] - b[1][1]);
+
+  function hit(sx, sy, slack) {
+    const [x, y] = toWorld(sx, sy);
+    const extra = slack / state.view.scale;
+    let pin = null;
+    let best = Infinity;
+    for (const p of state.board.pins) {
+      if (!onSide(p)) continue;
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < p.r * 1.15 + extra && d < best) {
+        best = d;
+        pin = p;
+      }
+    }
+    if (pin) return { pin, part: pin.part };
+    let part = null;
+    for (const p of state.board.parts) if (onSide(p) && inside(p.box, x, y) && (!part || area(p.box) < area(part.box))) part = p;
+    return part ? { pin: null, part } : null;
+  }
+
+  const fingers = new Map();
+  let moved = 0;
+  let pinch = 0;
+  const at = (e) => {
+    const b = canvas.getBoundingClientRect();
+    return [e.clientX - b.left, e.clientY - b.top];
+  };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button > 1) return;
+    canvas.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, at(e));
+    if (fingers.size === 1) moved = 0;
+    pinch = 0;
+    hideTip();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!state.board) return;
+    const now = at(e);
+    const old = fingers.get(e.pointerId);
+    if (!old) {
+      hoverAt(now);
+      return;
+    }
+    fingers.set(e.pointerId, now);
+    if (fingers.size === 2) {
+      const [a, b] = [...fingers.values()];
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / pinch);
+      pinch = d;
+      moved = 99;
+      return;
+    }
+    moved += Math.hypot(now[0] - old[0], now[1] - old[1]);
+    if (moved < 4) return;
+    cancelAnimationFrame(flight);
+    canvas.classList.add('dragging');
+    const [ax, ay] = toWorld(...old);
+    const [bx, by] = toWorld(...now);
+    state.view.x += ax - bx;
+    state.view.y += ay - by;
+    paint();
+  });
+  const lift = (e) => {
+    const was = fingers.delete(e.pointerId);
+    pinch = 0;
+    canvas.classList.remove('dragging');
+    if (!was || e.type !== 'pointerup' || moved >= 4 || fingers.size) return;
+    const found = hit(...at(e), e.pointerType === 'touch' ? 12 : 3);
+    if (found) select({ pin: found.pin, part: found.part, net: found.pin ? found.pin.net : null }, true);
+    else select({}, true);
+  };
+  canvas.addEventListener('pointerup', lift);
+  canvas.addEventListener('pointercancel', lift);
+  canvas.addEventListener('pointerleave', () => {
+    hideTip();
+    if (state.hover) {
+      state.hover = null;
+      paint();
+    }
+  });
+  canvas.addEventListener('wheel', (e) => {
+    if (!state.board) return;
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? 300 : 1;
+    const step = Math.max(-120, Math.min(120, e.deltaY * unit));
+    zoomAt(...at(e), Math.exp(-step * (e.ctrlKey ? 0.012 : 0.0035)));
+    hideTip();
+  }, { passive: false });
+
+  function hideTip() {
+    $('tip').hidden = true;
+  }
+  function hoverAt([x, y]) {
+    const found = hit(x, y, 2);
+    const old = state.hover;
+    if ((found && found.pin) !== (old && old.pin) || (found && found.part) !== (old && old.part)) {
+      state.hover = found;
+      canvas.classList.toggle('target', !!found);
+      paint();
+    }
+    const tip = $('tip');
+    tip.hidden = !found;
+    if (!found) return;
+    const { pin, part } = found;
+    const lines = [];
+    if (pin) {
+      lines.push(h('b', {}, part ? `${part.name}, broche ${pin.num || pin.order}` : 'Point de test'), h('div', {}, pin.net.name));
+      const d = pin.diode || pin.net.diode;
+      const mine = netData(pin.net).d;
+      if (d) lines.push(h('div', {}, 'Diode de référence : ' + d));
+      if (mine && mine.m) lines.push(h('div', {}, 'Diode mesurée : ' + showValue(readValue(mine.m, 'd'), 'd')));
+    } else lines.push(h('b', {}, part.name), h('div', {}, valueOf(part) || part.desc || plural(part.pins.length, 'broche', 'broches')));
+    tip.replaceChildren(...lines);
+    const bw = tip.offsetWidth;
+    const bh = tip.offsetHeight;
+    tip.style.left = Math.min(x + 16, width - bw - 6) + 'px';
+    tip.style.top = (y + 18 + bh > height ? y - bh - 10 : y + 18) + 'px';
+  }
+
+  // ------------------------------------------------------------- sélection
+
+  function select(next, keepView) {
+    const sel = { part: next.part || null, pin: next.pin || null, net: next.net || null };
+    const old = state.sel;
+    if (sel.part === old.part && sel.pin === old.pin && sel.net === old.net) return;
+    if (old.part || old.net) state.back.push(old);
+    if (state.back.length > 60) state.back.shift();
+    apply(sel, keepView);
+  }
+  function apply(sel, keepView) {
+    state.sel = sel;
+    document.body.classList.remove('searching');
+    if (!keepView) {
+      if (sel.pin) show([[sel.pin.x, sel.pin.y], ...(sel.part ? sel.part.box : [])], sel.pin.side, 0.45);
+      else if (sel.part) show(sel.part.box, sel.part.side, 0.4);
+      else if (sel.net) {
+        const here = sel.net.pins.some(onSide);
+        show(sel.net.pins.map((p) => [p.x, p.y]), here ? null : sel.net.pins[0].side, 0.9);
+      }
+    }
+    refresh();
+  }
+  const toPart = (part) => select({ part });
+  const toNet = (net) => select({ net });
+  const toPin = (pin) => select({ pin, part: pin.part, net: pin.net });
+  function goBack() {
+    const last = state.back.pop();
+    if (last) apply(last);
+  }
+
+  function refresh() {
+    for (const b of $('sides').children) b.setAttribute('aria-pressed', String(b.dataset.side === state.view.side));
+    $('ghost').setAttribute('aria-pressed', String(state.ghost));
+    $('links').setAttribute('aria-pressed', String(state.links));
+    renderList();
+    renderInspector();
+    paint();
+  }
+
+  // ---------------------------------------------------------------- listes
+
+  function matching(tab, query) {
+    const q = query.trim().toLowerCase();
+    if (tab === 'measures') {
+      const names = new Set(Object.keys(state.data.nets));
+      return state.board.nets.filter((n) => names.has(n.name) && n.name.toLowerCase().includes(q));
+    }
+    const all = state.board[tab];
+    if (!q) return all;
+    const rank = (x) => {
+      const name = x.name.toLowerCase();
+      if (name === q) return 0;
+      if (name.startsWith(q)) return 1;
+      if (name.includes(q)) return 2;
+      return tab === 'parts' && ((valueOf(x) || '') + ' ' + x.desc).toLowerCase().includes(q) ? 3 : 9;
+    };
+    return all.map((x) => [rank(x), x]).filter((r) => r[0] < 9).sort((a, b) => a[0] - b[0]).map((r) => r[1]);
+  }
+
+  function renderList() {
+    const query = $('search').value;
+    for (const b of $('tabs').children) b.setAttribute('aria-selected', String(b.dataset.tab === state.tab));
+    const found = matching(state.tab, query);
+    const list = $('list');
+    const keep = list.scrollTop;
+    const rows = found.slice(0, state.limit).map((x) => {
+      if (state.tab === 'parts') {
+        return h('button', { type: 'button', class: 'item' + (x === state.sel.part ? ' current' : ''), onclick: () => toPart(x) }, h('b', {}, x.name), h('span', {}, valueOf(x) || ''));
+      }
+      let right = h('span', {}, plural(x.pins.length, 'broche', 'broches'));
+      if (state.tab === 'measures') {
+        const v = verdicts(x);
+        const worst = state.flagged.get(x) || v.find((k) => k.state === 'ok') || v[0];
+        right = h('span', { class: worst ? worst.state : '' }, worst ? worst.text : 'À mesurer');
+      }
+      return h('button', { type: 'button', class: 'item' + (x === state.sel.net ? ' current' : ''), onclick: () => toNet(x) }, h('b', {}, x.name), right);
+    });
+    if (found.length > state.limit) {
+      rows.push(h('p', { class: 'hint' }, h('button', { type: 'button', onclick: () => { state.limit += 1000; renderList(); } }, `Afficher la suite (${(found.length - state.limit).toLocaleString('fr')})`)));
+    }
+    if (!found.length) {
+      const other = state.tab === 'parts' ? 'nets' : 'parts';
+      const n = query.trim() && state.tab !== 'measures' ? matching(other, query).length : 0;
+      if (state.tab === 'measures' && !query.trim()) rows.push(h('p', { class: 'hint' }, 'Choisis un net sur la carte, puis note ta mesure dans le multimètre à droite. Elle apparaîtra ici.'));
+      else rows.push(h('p', { class: 'hint' }, 'Aucun résultat ici.'));
+      if (n) rows.push(h('p', { class: 'hint' }, h('button', { type: 'button', onclick: () => { setTab(other); } }, `Voir ${plural(n, other === 'nets' ? 'net' : 'composant', other === 'nets' ? 'nets' : 'composants')}`)));
+    }
+    list.replaceChildren(...rows);
+    list.scrollTop = keep;
+
+    const actions = [];
+    if (state.tab === 'parts') actions.push(h('button', { type: 'button', title: 'Tableau CSV avec le repère et la valeur de chaque composant', onclick: () => pick('.csv,.tsv,.txt', (f) => f.arrayBuffer().then((b) => importValues(new Uint8Array(b)))) }, 'Importer des valeurs (CSV)'));
+    if (state.tab === 'measures') {
+      const any = Object.keys(state.data.nets).length + Object.keys(state.data.parts).length > 0;
+      actions.push(
+        h('button', { type: 'button', disabled: !any, onclick: exportJSON }, 'Exporter'),
+        h('button', { type: 'button', disabled: !any, onclick: exportCSV }, 'Exporter en CSV'),
+        h('button', { type: 'button', onclick: () => pick('.json', openFile) }, 'Importer'),
+      );
+    }
+    $('list-actions').replaceChildren(...actions);
+  }
+  function setTab(tab) {
+    state.tab = tab;
+    state.limit = 300;
+    $('list').scrollTop = 0;
+    renderList();
+  }
+
+  // --------------------------------------------------------------- détails
+
+  function link(text, run, title) {
+    return h('button', { type: 'button', class: 'link', onclick: run, title }, text);
+  }
+
+  function table(heads, rows, limit) {
+    const body = h('tbody', {}, rows.slice(0, limit));
+    const out = [h('table', { class: 'rows' }, h('thead', {}, h('tr', {}, heads.map((t) => h('th', { scope: 'col', class: t.num ? 'num' : '', style: t.width ? 'width:' + t.width : '' }, t.text)))), body)];
+    if (rows.length > limit) {
+      const more = h('button', { type: 'button', class: 'more', onclick: () => { body.append(...rows.slice(limit)); more.remove(); } }, `Afficher les ${(rows.length - limit).toLocaleString('fr')} autres`);
+      out.push(more);
+    }
+    return out;
+  }
+
+  const sideName = (s) => (state.board.flat ? '' : { T: 'dessus', B: 'dessous', O: 'traversant' }[s]);
+  const kindName = { pwr: 'Alimentation', gnd: 'Masse', sig: 'Signal', nc: 'Broches sans connexion' };
+
+  function renderInspector() {
+    const box = $('inspector');
+    const { part, pin, net } = state.sel;
+    const top = h('div', { class: 'top-row' },
+      h('button', { type: 'button', disabled: !state.back.length, title: 'Sélection précédente (Retour arrière)', onclick: goBack }, 'Retour'),
+      net && part && h('button', { type: 'button', onclick: () => toPart(part) }, 'Voir ' + part.name));
+    box.replaceChildren();
+    box.scrollTop = 0;
+    if (net) box.append(top, ...netView(net, pin));
+    else if (part) box.append(top, ...partView(part));
+    else box.append(...summary());
+  }
+
+  function summary() {
+    const b = state.board;
+    const w = (b.bounds.x1 - b.bounds.x0) * 0.0254;
+    const t = (b.bounds.y1 - b.bounds.y0) * 0.0254;
+    const mm = (v) => v.toFixed(0) + ' mm';
+    return [
+      h('h2', {}, 'Vue d’ensemble'),
+      h('p', {}, b.flat ? 'Les deux faces sont côte à côte, comme dans le fichier.' : `Carte d’environ ${mm(w)} sur ${mm(t)}.`),
+      b.outlineGuessed && h('p', { class: 'quiet' }, 'Le fichier ne donne pas le contour : le cadre est approximatif.'),
+      h('p', {}, 'Clique sur une broche pour voir où va sa ligne, ou sur un composant pour voir ses broches.'),
+      h('h3', {}, 'Couleurs des broches'),
+      h('ul', { class: 'legend' }, [[INK.pwr, 'Alimentation'], [INK.sig, 'Signal'], [INK.gnd, 'Masse'], [INK.nc, 'Non connectée'], [INK.lead, 'Net choisi'], [INK.fault, 'Mesure en écart (cercle)']].map(([c, text]) => h('li', {}, h('i', { style: 'background:' + c }), text))),
+      h('h3', {}, 'Raccourcis'),
+      h('dl', { class: 'keys' }, [['F', 'chercher'], ['Espace', 'changer de face'], ['R', 'pivoter'], ['0', 'voir toute la carte'], ['Échap', 'tout désélectionner'], ['Retour arrière', 'sélection précédente']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+      h('h3', {}, 'Fichiers chiffrés'),
+      h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: () => askKey('xzz', false) }, 'Clé .pcb'), h('button', { type: 'button', onclick: () => askKey('fz', false) }, 'Clé .fz')),
+    ].filter(Boolean);
+  }
+
+  function partView(part) {
+    const diodes = part.pins.some((p) => p.diode);
+    const about = [part.pkg || part.desc, plural(part.pins.length, 'broche', 'broches'), sideName(part.side)].filter(Boolean).join(', ');
+    const rows = part.pins.map((p) => {
+      const v = state.flagged.get(p.net);
+      return h('tr', {}, h('td', {}, link(p.num || '#' + p.order, () => toPin(p))),
+        h('td', {}, p.net.kind === 'nc' ? 'Non connectée' : link(p.net.name, () => toPin(p)), v && h('div', { class: v.state }, v.text)),
+        diodes && h('td', { class: 'num' }, p.diode));
+    });
+    return [
+      h('h2', {}, part.name),
+      h('p', { class: 'quiet' }, about),
+      h('label', { class: 'field' }, 'Valeur', h('input', { value: valueOf(part), placeholder: 'Absente du fichier, à compléter', onchange: (e) => { const t = e.target.value.trim(); edit('parts', part.name, (d) => { d.value = t === part.value ? '' : t; }); renderList(); } })),
+      h('label', { class: 'field' }, 'Note', h('textarea', { rows: 2, value: partData(part).note || '', oninput: (e) => edit('parts', part.name, (d) => { d.note = e.target.value; }) })),
+      h('h3', {}, 'Broches'),
+      ...table([{ text: 'Broche', width: '62px' }, { text: 'Net' }, diodes && { text: 'Diode réf.', num: true, width: '70px' }].filter(Boolean), rows, 150),
+      part.pins.every((p) => !p.num) && h('p', { class: 'quiet' }, 'Ce format ne donne pas les numéros de broche : # indique l’ordre dans le fichier.'),
+    ].filter(Boolean);
+  }
+
+  const partRank = (p) => {
+    const i = 'U Q L F D R J C'.split(' ').findIndex((k) => p.name.replace(/^(N_|P)/, '').startsWith(k));
+    return i < 0 ? 4.5 : i;
+  };
+
+  function netView(net, pin) {
+    const byPart = new Map();
+    for (const p of net.pins) if (p.part) byPart.set(p.part, (byPart.get(p.part) || []).concat(p));
+    const tests = net.pins.filter((p) => p.test);
+    const parts = [...byPart.keys()].sort((a, b) => partRank(a) - partRank(b) || SondeBoard.collator.compare(a.name, b.name));
+    const rows = parts.map((part) => {
+      const pins = byPart.get(part);
+      const other = net.kind === 'nc' ? null : across(part, net);
+      const nums = pins.slice(0, 4).map((p) => p.num || '#' + p.order).join(', ') + (pins.length > 4 ? '…' : '');
+      return h('tr', { class: pin && pin.part === part ? 'current' : '' },
+        h('td', {}, link(part.name, () => toPin(pins[0])), h('div', { class: 'quiet' }, valueOf(part))),
+        h('td', {}, nums),
+        h('td', {}, other ? link(other.name, () => toPin(part.pins.find((p) => p.net === other)), 'Suivre la ligne à travers ' + part.name) : ''));
+    });
+    const out = [];
+    if (pin) out.push(h('p', { class: 'quiet' }, pin.part ? `${pin.part.name}, broche ${pin.num || '#' + pin.order}` : 'Point de test' + (pin.num || pin.name ? ' ' + (pin.num || pin.name) : '')));
+    out.push(h('h2', {}, net.name),
+      h('p', { class: 'quiet' }, [kindName[net.kind], plural(net.pins.length, 'broche', 'broches'), tests.length && plural(tests.length, 'point de test', 'points de test'), net.traces.length && 'pistes affichées'].filter(Boolean).join(', ')));
+    if (net.kind !== 'nc') out.push(meter(net), h('label', { class: 'field' }, 'Note', h('textarea', { rows: 2, value: netData(net).note || '', oninput: (e) => { edit('nets', net.name, (d) => { d.note = e.target.value; }); if (state.tab === 'measures') renderList(); } })));
+    if (tests.length) {
+      out.push(h('h3', {}, 'Où poser la pointe'), h('div', {}, tests.slice(0, 12).flatMap((p, i) => [i ? ', ' : '', link((p.name || p.num || 'Point ' + (i + 1)) + (sideName(p.side) ? ` (${sideName(p.side)})` : ''), () => toPin(p))])));
+    }
+    out.push(h('h3', {}, 'Composants reliés'), ...table([{ text: 'Composant', width: '34%' }, { text: 'Broches', width: '24%' }, { text: 'Mène à' }], rows, 80));
+    return out;
+  }
+
+  // Le multimètre : référence et mesure pour le net choisi.
+  function meter(net) {
+    const box = h('div', { class: 'meter' });
+    const fill = () => {
+      const mode = state.mode;
+      const rule = MODES[mode];
+      const saved = netData(net)[mode] || {};
+      const verdict = h('p', { class: 'verdict', role: 'status' });
+      const update = () => {
+        const v = judge(entryOf(net, mode), mode, net.kind);
+        verdict.textContent = v.text;
+        verdict.dataset.state = v.state;
+        if (state.tab === 'measures') renderList();
+      };
+      const set = (key) => (e) => {
+        edit('nets', net.name, (d) => { d[mode] = Object.assign({}, d[mode], { [key]: e.target.value.trim() }); });
+        update();
+      };
+      // Une diode tapée en millivolts (452) s'affiche en volts (0,452).
+      const tidy = (key) => (e) => {
+        const v = readValue(e.target.value, mode);
+        if (mode !== 'd' || v === null || v === Infinity) return;
+        e.target.value = showValue(v, 'd').replace(' V', '');
+        set(key)(e);
+      };
+      const fromFile = mode === 'd' ? net.diode : '';
+      box.replaceChildren(
+        h('div', { class: 'segment', role: 'group', 'aria-label': 'Type de mesure' }, Object.entries(MODES).map(([k, r]) => h('button', { type: 'button', 'aria-pressed': String(k === mode), onclick: () => { state.mode = k; fill(); } }, r.label))),
+        h('div', { class: 'lcd' },
+          h('label', { class: 'big' }, h('span', {}, 'Mesure'), h('input', { value: saved.m || '', placeholder: '–', autocomplete: 'off', oninput: set('m'), onchange: tidy('m') }), h('em', {}, rule.unit)),
+          h('label', { class: 'small' }, h('span', {}, 'Référence'), h('input', { value: saved.r || '', placeholder: fromFile ? fromFile + ' (fichier)' : '–', autocomplete: 'off', title: 'Valeur relevée sur une carte saine', oninput: set('r'), onchange: tidy('r') }), h('em', {}, rule.unit)),
+          verdict));
+      update();
+    };
+    fill();
+    return box;
+  }
+
+  // ------------------------------------------------------ import et export
+
+  function download(name, text, type) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    h('a', { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  const baseName = () => state.board.fileName.replace(/\.[^.]+$/, '');
+
+  function exportJSON() {
+    download(baseName() + ' - mesures.json', JSON.stringify(Object.assign({}, state.data, { file: state.board.fileName }), null, 2), 'application/json');
+  }
+  function exportCSV() {
+    // Un tableur exécute les cellules qui commencent par = + - @ : on les neutralise.
+    const cell = (v) => {
+      const t = String(v || '');
+      const safe = /^[=+@\t]|^-(?![\d.,])/.test(t) ? '\'' + t : t;
+      return /[";\n\r]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
+    };
+    const rows = [['Net', 'Mesure', 'Référence', 'Valeur mesurée', 'Verdict', 'Note']];
+    for (const net of matching('measures', '')) {
+      const d = netData(net);
+      let first = true;
+      for (const [mode, rule] of Object.entries(MODES)) {
+        if (!d[mode]) continue;
+        const e = entryOf(net, mode);
+        rows.push([net.name, rule.label, showValue(readValue(e.r, mode), mode), showValue(readValue(e.m, mode), mode), judge(e, mode, net.kind).text, first ? d.note : '']);
+        first = false;
+      }
+      if (first) rows.push([net.name, '', '', '', '', d.note]);
+    }
+    download(baseName() + ' - mesures.csv', '\ufeff' + rows.map((r) => r.map(cell).join(';')).join('\r\n'), 'text/csv');
+  }
+
+  function importMeasures(bytes) {
+    if (!state.board) return notice('Ouvre d’abord la carte, puis importe ses mesures.');
+    let data;
+    try {
+      data = JSON.parse(new TextDecoder().decode(bytes));
+    } catch (e) { /* traité juste après */ }
+    if (!data || data.app !== 'sonde' || typeof data.nets !== 'object') return notice('Ce fichier ne contient pas de mesures exportées par Sonde.');
+    const text = (v) => (typeof v === 'string' ? v.slice(0, 2000) : '');
+    const merge = (asReference) => {
+      let n = 0;
+      for (const [name, src] of Object.entries(data.nets)) {
+        if (!src || typeof src !== 'object' || !findNet(name)) continue;
+        const d = state.data.nets[name] || (state.data.nets[name] = {});
+        for (const mode of Object.keys(MODES)) {
+          const e = src[mode];
+          if (!e || typeof e !== 'object') continue;
+          const old = d[mode] || {};
+          d[mode] = asReference ? { m: old.m || '', r: text(e.m) || old.r || '' } : { m: text(e.m) || old.m || '', r: text(e.r) || old.r || '' };
+        }
+        if (!asReference && text(src.note)) d.note = text(src.note);
+        n++;
+      }
+      if (!asReference) {
+        for (const [name, src] of Object.entries(data.parts || {})) {
+          if (src && typeof src === 'object' && state.board.partByName.has(name)) state.data.parts[name] = { value: text(src.value), note: text(src.note) };
+        }
+      }
+      reflag();
+      save();
+      setTab('measures');
+      refresh();
+      notice(plural(n, 'net importé', 'nets importés') + '.');
+    };
+    dialog('Importer ces mesures', h('div', {}, h('p', {}, 'Le fichier vient de « ' + (text(data.file) || 'carte sans nom') + ' ».'), h('p', {}, 'Si c’est une carte saine du même modèle, ses mesures peuvent servir de références.')), [
+      { label: 'Annuler' },
+      { label: 'Importer comme mesures', run: () => merge(false) },
+      { label: 'Importer comme références', main: true, run: () => merge(true) },
+    ]);
+  }
+
+  function importValues(bytes) {
+    if (!state.board) return notice('Ouvre d’abord la carte, puis importe ses valeurs.');
+    const text = SondeParsers.decodeText(bytes).replace(/^\ufeff/, '');
+    let n = 0;
+    for (const [name, value] of readBOM(text)) {
+      if (!state.board.partByName.has(name)) continue;
+      state.data.parts[name] = Object.assign({}, state.data.parts[name], { value });
+      n++;
+    }
+    save();
+    refresh();
+    notice(n ? plural(n, 'valeur importée', 'valeurs importées') + '.' : 'Aucun repère de ce tableau ne correspond à la carte. Il faut une colonne repère et une colonne valeur.', !n);
+  }
+
+  // --------------------------------------------------------------- actions
+
+  function pick(accept, run) {
+    const input = $('picker');
+    input.accept = accept;
+    input.value = '';
+    input.onchange = () => { if (input.files[0]) run(input.files[0]); };
+    input.click();
+  }
+  function flip(side) {
+    if (!state.board || state.board.flat) return;
+    state.view.side = side || (state.view.side === 'T' ? 'B' : 'T');
+    state.hover = null;
+    refresh();
+  }
+  function rotate() {
+    state.view.rot = (state.view.rot + 1) % 4;
+    paint();
+  }
+
+  $('open').onclick = $('open2').onclick = () => pick('', openFile);
+  $('demo').onclick = () => openBytes(new TextEncoder().encode(SondeDemo.file()), 'Console de démonstration.cad', JSON.parse(JSON.stringify(SondeDemo.measures)));
+  $('sides').onclick = (e) => e.target.dataset.side && flip(e.target.dataset.side);
+  $('rotate').onclick = rotate;
+  $('find').onclick = () => { document.body.classList.add('searching'); $('search').select(); };
+  $('find-close').onclick = () => document.body.classList.remove('searching');
+  $('fit').onclick = fit;
+  $('ghost').onclick = () => { state.ghost = !state.ghost; refresh(); };
+  $('links').onclick = () => { state.links = !state.links; refresh(); };
+  $('tabs').onclick = (e) => e.target.dataset.tab && setTab(e.target.dataset.tab);
+  $('search').oninput = () => {
+    state.limit = 300;
+    $('list').scrollTop = 0;
+    renderList();
+  };
+  $('search').onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    let tab = state.tab;
+    let found = matching(tab, e.target.value);
+    if (!found.length && tab !== 'measures') {
+      tab = tab === 'parts' ? 'nets' : 'parts';
+      found = matching(tab, e.target.value);
+      if (found.length) setTab(tab);
+    }
+    if (found.length) (tab === 'parts' ? toPart : toNet)(found[0]);
+  };
+
+  addEventListener('keydown', (e) => {
+    if (!state.board || $('dialog').open) return;
+    const typing = /^(INPUT|TEXTAREA)$/.test(e.target.tagName);
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      $('search').select();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (typing) e.target.blur();
+      else select({}, true);
+      return;
+    }
+    if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === ' ' && e.target.tagName === 'BUTTON') return;
+    const pan = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (pan && !$('lists').contains(e.target) && !$('inspector').contains(e.target)) {
+      const [x, y] = toWorld(width / 2 + pan[0] * 80, height / 2 + pan[1] * 80);
+      go({ x, y, scale: state.view.scale });
+    } else if (e.key === 'f' || e.key === 'F' || e.key === '/') $('search').select();
+    else if (e.key === ' ') flip();
+    else if (e.key === 'r' || e.key === 'R') rotate();
+    else if (e.key === '0') fit();
+    else if (e.key === '+' || e.key === '=') zoomAt(width / 2, height / 2, 1.35);
+    else if (e.key === '-') zoomAt(width / 2, height / 2, 1 / 1.35);
+    else if (e.key === 'Backspace') goBack();
+    else return;
+    e.preventDefault();
+  });
+
+  let depth = 0;
+  addEventListener('dragenter', (e) => { e.preventDefault(); depth++; document.body.classList.add('dropping'); });
+  addEventListener('dragleave', () => { if (--depth <= 0) document.body.classList.remove('dropping'); });
+  addEventListener('dragover', (e) => e.preventDefault());
+  addEventListener('drop', (e) => {
+    e.preventDefault();
+    depth = 0;
+    document.body.classList.remove('dropping');
+    if (e.dataTransfer.files[0]) openFile(e.dataTransfer.files[0]);
+  });
+  new ResizeObserver(resize).observe($('stage'));
+})();
+</script>
+</body>
+</html>

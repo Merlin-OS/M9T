@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Aucune connexion possible : les cartes et les mesures restent sur la machine. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:">
+<title>Sonde</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314443b'/%3E%3Cpath d='M7 24 19 12' stroke='%23e5352b' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='22.5' cy='8.5' r='4.5' fill='%23d8b25a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="empty">
+<header class="bar">
+  <button id="open" class="primary" type="button">Ouvrir un fichier</button>
+  <div class="file"><strong id="file-name">Aucune carte ouverte</strong><span id="file-info"></span></div>
+  <div class="tools" id="tools">
+    <button type="button" id="find">Chercher</button>
+    <div class="segment" id="sides" role="group" aria-label="Face affichée">
+      <button type="button" data-side="T">Dessus</button>
+      <button type="button" data-side="B">Dessous</button>
+    </div>
+    <button type="button" id="rotate" title="Pivoter d’un quart de tour (R)">Pivoter</button>
+    <button type="button" id="fit" title="Voir toute la carte (0)">Tout voir</button>
+    <button type="button" class="toggle" id="ghost" title="Montrer en transparence les composants de l’autre face">Autre face</button>
+    <button type="button" class="toggle" id="links" title="Relier entre elles les broches du net choisi">Liaisons</button>
+  </div>
+</header>
+<main>
+  <aside class="lists" id="lists" aria-label="Composants, nets et mesures">
+    <input id="search" type="search" placeholder="Composant, valeur ou net" aria-label="Chercher un composant ou un net" autocomplete="off" spellcheck="false">
+    <button type="button" id="find-close">Revenir à la carte</button>
+    <div class="tabs" id="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="parts">Composants</button>
+      <button type="button" role="tab" data-tab="nets">Nets</button>
+      <button type="button" role="tab" data-tab="measures">Mesures</button>
+    </div>
+    <div class="list" id="list"></div>
+    <div class="list-actions" id="list-actions"></div>
+  </aside>
+  <section class="stage" id="stage" aria-label="Carte">
+    <canvas id="canvas" tabindex="0" aria-label="Vue de la carte. Glisser pour déplacer, molette pour zoomer."></canvas>
+    <div class="tip" id="tip" hidden></div>
+    <div class="welcome" id="welcome">
+      <h1>Dépose un boardview ici</h1>
+      <p>Formats lus : .pcb (XZZ, téléphones et consoles), .brd, .bdv, .bvr, .brd2, .cad et .fz.</p>
+      <div class="welcome-actions">
+        <button type="button" class="primary" id="open2">Ouvrir un fichier</button>
+        <button type="button" id="demo">Essayer avec une carte de démonstration</button>
+      </div>
+      <p class="quiet">Rien n’est envoyé sur Internet. Tes cartes et tes mesures restent sur cet ordinateur.</p>
+    </div>
+    <div class="notice" id="notice" role="status" hidden></div>
+  </section>
+  <aside class="inspector" id="inspector" aria-label="Détails"></aside>
+</main>
+<dialog id="dialog"></dialog>
+<input type="file" id="picker" hidden>
+<script src="crypt.js"></script>
+<script src="xzz.js"></script>
+<script src="parsers.js"></script>
+<script src="board.js"></script>
+<script src="demo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

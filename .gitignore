@@ -1,0 +1,6 @@
+.DS_Store
+.claude/
+__pycache__/
+*.pyc
+# Jamais de vrais boardviews ni de clés dans le dépôt.
+/cartes/
