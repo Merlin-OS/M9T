@@ -1,3 +1,5 @@
 *.sh text eol=lf
 mac/Lisez-moi.txt text eol=lf
 *.swift text eol=lf
+# Les fichiers d’essai gardent leurs octets, fins de ligne comprises.
+tests/fixtures/** -text
