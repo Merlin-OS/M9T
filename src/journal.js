@@ -32,17 +32,28 @@ const SondeJournal = (() => {
 
   // Ce qu'un plantage de système désigne. Indices, dans l'ordre où ils comptent.
   const PANIC = [
-    [/missing sensor|thermalmonitord|sensor\(?s?\)? missing/i, ['sensor'], 'Un capteur ne répond plus.'],
-    [/\bANS\d?\b|nvme|AppleStorage|nand|apfs_|disk\ds\d.*(i\/o|error)/i, ['storage'], 'Le stockage ne répond plus.'],
-    [/\bDCP\b|DCPEXT|display ?pipe|backlight/i, ['display', 'light'], 'Le contrôleur d’écran a planté.'],
-    [/\bAGX|\bGPU\b|gfx/i, ['core'], 'La partie graphique du processeur a planté.'],
-    [/wlan|\bbcm\w*|bluetooth|wifi/i, ['wifi'], 'La puce Wi-Fi ou Bluetooth ne répond plus.'],
-    [/apcie|pcie .*(link|timeout|error)/i, ['lan', 'wifi', 'usb'], 'Une puce reliée au processeur en PCIe ne répond plus.'],
-    [/\bSMC\b|\bPMU\b|pmgr/i, ['main', 'standby'], 'Le gestionnaire d’alimentation est en cause.'],
-    [/\bdram\b|memory (error|corruption)|\becc\b|\bamcc\b|\bdcs\b/i, ['ram'], 'Une erreur de mémoire vive est signalée.'],
-    [/usb|tbt|thunderbolt|\batc\b/i, ['usb'], 'Un contrôleur USB a planté.'],
-    [/\bSEP\b/i, ['main'], 'La Secure Enclave a planté.'],
+    [/missing sensor|thermalmonitord|sensor\(?s?\)? missing/i, ['sensor'], 'Un capteur ne répond plus.', 'sensor'],
+    [/\bANS\d?\b|nvme|AppleStorage|nand|apfs_|disk\ds\d.*(i\/o|error)/i, ['storage'], 'Le stockage ne répond plus.', 'storage'],
+    [/\bDCP\b|DCPEXT|display ?pipe|backlight/i, ['display', 'light'], 'Le contrôleur d’écran a planté.', 'display'],
+    [/\bAGX|\bGPU\b|gfx/i, ['core'], 'La partie graphique du processeur a planté.', 'gpu'],
+    [/wlan|\bbcm\w*|bluetooth|wifi/i, ['wifi'], 'La puce Wi-Fi ou Bluetooth ne répond plus.', 'wifi'],
+    [/apcie|pcie .*(link|timeout|error)/i, ['lan', 'wifi', 'usb'], 'Une puce reliée au processeur en PCIe ne répond plus.', 'pcie'],
+    [/\bSMC\b|\bPMU\b|pmgr/i, ['main', 'standby'], 'Le gestionnaire d’alimentation est en cause.', 'power'],
+    [/\bdram\b|memory (error|corruption)|\becc\b|\bamcc\b|\bdcs\b/i, ['ram'], 'Une erreur de mémoire vive est signalée.', 'ram'],
+    [/usb|tbt|thunderbolt|\batc\b/i, ['usb'], 'Un contrôleur USB a planté.', 'usb'],
+    [/\bSEP\b/i, ['main'], 'La Secure Enclave a planté.', 'sep'],
   ];
+  /* Ce que disent les noms de capteurs. iPhone : PRS0 et TG0B d'après iFixit (« iPhone Kernel
+   * Panics »). Mac : la deuxième lettre donne la zone, une convention d'Apple jamais publiée. */
+  const SENSORS = [
+    [/^PRS\d/i, 'le baromètre, sur la nappe de charge des iPhone'], [/^TG0[BV]/i, 'la batterie, sur les iPhone'], [/^TB\d/, 'la batterie, sur les Mac'],
+    [/^TW\d/, 'la zone du Wi-Fi, sur les Mac'], [/^TH\d/, 'la zone du stockage, sur les Mac'], [/^TA\d/, 'l’air ambiant, sur les Mac'],
+  ];
+  function sensorsOf(text) {
+    const m = /missing sensors?(?:\(s\))?\W{0,4}((?:[A-Za-z][A-Za-z0-9]{2,7}(?:[ ,]+|\b)){1,8})/i.exec(text);
+    const names = m ? (m[1].match(/[A-Za-z][A-Za-z0-9]{2,7}/g) || []).filter((x) => /\d/.test(x)) : [];
+    return names.map((name) => { const known = SENSORS.find(([re]) => re.test(name)); return `Capteur absent : ${name}` + (known ? `, le plus souvent ${known[1]}.` : '. M9T ne connaît pas ce nom.'); });
+  }
 
   function read(text) {
     const lines = String(text).split(/\r\n|\r|\n/).slice(0, 200000);
@@ -57,8 +68,8 @@ const SondeJournal = (() => {
       const head = core.split('\n').find((l) => /panic\(/i.test(l)) || core.split('\n')[0];
       const found = PANIC.filter(([re]) => re.test(core.slice(0, 1500)));
       const kinds = [...new Set(found.flatMap((x) => x[1]))].slice(0, 3);
-      return { kind: 'panic', symptom: 'loop', rows: found.slice(0, 3).map((x) => ({ n: 0, text: x[2], line: '', kind: 'hint' })), quote: head.replace(/^.*?panicString"?\s*[:=]\s*"?/, '').trim().slice(0, 220), first: kinds, stop: null,
-        say: found.length ? found[0][2] : 'Ce journal est bien un plantage du système, mais il ne désigne aucune puce que Sonde reconnaisse.' };
+      return { kind: 'panic', symptom: 'loop', rows: found.slice(0, 3).map((x) => ({ n: 0, text: x[2], line: '', kind: 'hint' })), quote: head.replace(/^.*?panicString"?\s*[:=]\s*"?/, '').trim().slice(0, 220), first: kinds, stop: null, tags: found.length ? found.slice(0, 2).map((x) => x[3]) : ['rien'], more: sensorsOf(core),
+        say: found.length ? found[0][2] : 'Ce journal est bien un plantage du système, mais il ne désigne aucune puce que M9T reconnaisse.' };
     }
     // ------------------------------------------------ restauration
     let far = -1;
@@ -85,7 +96,7 @@ const SondeJournal = (() => {
       if (/digest mismatch/i.test(line)) add(i, line, { kind: 'bad', text: 'Ce qui est relu ne correspond pas à ce qui a été écrit.', stage: 'check' });
       else if (/^\s*(error|erreur)\b|\bERROR:|fatal|unable to|failed|crashed, backtrace/i.test(line)) add(i, line, { kind: 'bad', text: '', stage: last && last.stage });
     });
-    if (far < 0 && status === null && code === null) return { kind: '', rows: [], first: [], stop: null, say: 'Sonde ne reconnaît pas ce journal. Il lui faut un journal de restauration ou de plantage, en texte.' };
+    if (far < 0 && status === null && code === null) return { kind: '', rows: [], first: [], stop: null, say: 'M9T ne reconnaît pas ce journal. Il lui faut un journal de restauration ou de plantage, en texte.' };
     const stop = done ? 'end' : last ? last.stage : null;
     const mismatch = rows.some((r) => /relu/.test(r.text));
     const first = { wait: ['storage'], format: ['storage'], copy: ['storage', 'ram'], check: ['storage', 'ram'], firmware: ['rom', 'storage'], load: ['ram', 'core'], usb: ['usb', 'standby'] }[stop] || [];
@@ -98,7 +109,7 @@ const SondeJournal = (() => {
     const shown = rows.filter((r) => r.kind === 'step' || r.text).concat(rows.filter((r) => r.kind === 'bad' && !r.text).slice(-3)).sort((a, b) => a.n - b.n);
     const at = last && last.text ? ` « ${last.text} »` : '';
     return {
-      kind: 'restore', symptom: 'restore', rows: shown.slice(-40), stop, first, status, code, percent,
+      kind: 'restore', symptom: 'restore', rows: shown.slice(-40), stop, first, tags: { wait: ['r-stock'], format: ['r-stock'], copy: ['r-stock'], check: ['r-stock'], load: ['r-debut'], firmware: ['r-micro'], usb: ['r-usb'], input: ['r-usb'] }[stop] || [], status, code, percent,
       say: done ? 'La restauration s’est terminée sans erreur.' : mismatch ? 'La copie est allée au bout, mais la relecture ne correspond pas. Le stockage ou la mémoire vive a mal gardé les données.' : stop ? `La carte s’est arrêtée à l’étape${at || ' « ' + { usb: 'liaison USB', load: 'envoi du programme de restauration', wait: 'attente du stockage', format: 'préparation du stockage', copy: 'copie du système', check: 'vérification', firmware: 'micrologiciels', end: 'redémarrage' }[stop] + ' »'}${percent !== null && percent < 100 && stop === 'copy' ? `, vers ${Math.round(percent)} %` : ''}.` : 'Le journal donne un code, mais pas l’étape.',
       more,
     };

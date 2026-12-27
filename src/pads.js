@@ -78,7 +78,7 @@ var SondePADS = (function () {
       }
       if (at > bytes.length) throw broken();
       for (const [i, wanted] of Object.entries(SIZES)) {
-        if (count[i] && !wanted.includes(size[i] / count[i])) throw new BoardError('Ce .pcb PADS vient d’une version du logiciel que Sonde ne sait pas encore lire.');
+        if (count[i] && !wanted.includes(size[i] / count[i])) throw new BoardError('Ce .pcb PADS vient d’une version du logiciel que M9T ne sait pas encore lire.');
       }
       if (!count[PARTS]) throw new BoardError('Ce .pcb PADS ne contient aucun composant.');
       return { count, size, start };

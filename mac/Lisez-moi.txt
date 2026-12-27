@@ -1,0 +1,14 @@
+M9T pour Mac (macOS 13 ou plus récent, Apple Silicon et Intel)
+
+1. Glisse M9T dans le dossier Applications, juste à côté.
+2. Ouvre M9T depuis Applications. La première fois, macOS le bloque : M9T est gratuit et
+   n'est pas enregistré auprès d'Apple. Clique sur « Terminé », surtout pas sur
+   « Placer dans la corbeille ».
+3. Ouvre Réglages Système, puis Confidentialité et sécurité. Descends jusqu'à la ligne qui
+   parle de M9T et clique sur « Ouvrir quand même ».
+   Sur macOS 13 et 14, un clic droit sur M9T puis « Ouvrir » suffit.
+
+C'est à faire une seule fois. Ensuite, le bouton « Mise à jour » de M9T s'occupe des
+nouvelles versions.
+
+Le code et l'aide : https://github.com/Merlin-OS/M9T

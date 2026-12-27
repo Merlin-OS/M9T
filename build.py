@@ -1,4 +1,4 @@
-"""Assemble src/ en un seul fichier : dist/Sonde.html."""
+"""Assemble src/ en un seul fichier : dist/M9T.html."""
 import pathlib
 import re
 import urllib.parse
@@ -21,7 +21,7 @@ html = html.replace('href="logo.svg"', 'href="data:image/svg+xml,' + urllib.pars
 # Une fois assemblé, plus rien n'est chargé depuis un autre fichier.
 html = html.replace("script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'", "script-src 'unsafe-inline'; style-src 'unsafe-inline'")
 
-out = ROOT / "dist" / "Sonde.html"
+out = ROOT / "dist" / "M9T.html"
 out.parent.mkdir(exist_ok=True)
 out.write_text(html, "utf-8")
 print(f"{out.relative_to(ROOT)} : {out.stat().st_size // 1024} Ko")

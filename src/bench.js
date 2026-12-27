@@ -1,6 +1,6 @@
 /* Le banc d'essai : ce qu'un multimètre devrait lire entre deux points d'une carte saine.
  * Tout vient du boardview et du schéma : noms des lignes, tensions écrites, valeurs des pièces.
- * L'intérieur des puces est inconnu. Quand il compte, Sonde donne une fourchette ou une limite,
+ * L'intérieur des puces est inconnu. Quand il compte, M9T donne une fourchette ou une limite,
  * et le dit : jamais un nombre inventé. Aucun accès à l'interface ici.
  *
  * sure : 'plan' écrit dans le schéma, 'name' lu dans le nom de la ligne, 'calc' calculé avec les
@@ -308,7 +308,7 @@ var SondeBench = (function () {
         return { v, lo: v * 0.93, hi: Math.max(v * 1.07, 0.05), sure: 'calc', pulled: true, zero: power === 'plug' && rails.some((w) => w !== 'plug'), why: why + ' Une puce peut la tirer à 0 V : c’est alors son signal, pas une panne.' };
       }
     }
-    return { v: null, lo: null, hi: null, sure: '', why: 'C’est un signal entre des puces : sa tension dépend de ce qu’elles se disent. Sonde ne peut pas la calculer.' };
+    return { v: null, lo: null, hi: null, sure: '', why: 'C’est un signal entre des puces : sa tension dépend de ce qu’elles se disent. M9T ne peut pas la calculer.' };
   }
 
   // Le nom le plus parlant d'un groupe.
@@ -356,7 +356,7 @@ var SondeBench = (function () {
     if (a === b) {
       const same = red === black;
       const d = bridge(bench, red, black);
-      return { v: 0, lo: 0, hi: mode === 'd' ? 0.01 : 1, sure: 'calc', beep: true, same: true, why: same ? 'Les deux pointes sont sur la même ligne.' : `Même ligne, à travers ${d || 'des pièces de résistance presque nulle'}.` };
+      return { v: 0, lo: 0, hi: mode === 'd' ? 0.01 : 1, sure: 'calc', beep: true, same: true, why: a === bench.ground ? 'Masse des deux côtés : c’est le geste pour vérifier un multimètre et ses cordons.' : same ? 'Les deux pointes sont sur la même ligne.' : `Même ligne, à travers ${d || 'des pièces de résistance presque nulle'}.` };
     }
     if (mode === 'c') {
       let sum = 0;
@@ -395,7 +395,9 @@ var SondeBench = (function () {
     if (toGround && rail) {
       const core = other.rule === 'core';
       const low = core ? 0 : 5;
-      return { v: null, lo: low, hi: path * 1.06, sure: 'usual', core, beep: false, why: core ? 'Alimentation de processeur : quelques ohms, parfois moins de 1 Ω, sans court-circuit. Seule une carte saine du même modèle tranche.'
+      // Le temps que ses condensateurs montent au-dessus du seuil : un grand réservoir fait un bip bref.
+      const farads = core ? null : expect(bench, { mode: 'c', red, black, power }).v;
+      return { v: null, lo: low, hi: path * 1.06, sure: 'usual', core, beep: false, chirp: farads * BEEP >= 0.008 ? Math.min(0.25, farads * BEEP) : 0, why: core ? 'Alimentation de processeur : quelques ohms, parfois moins de 1 Ω, sans court-circuit. Seule une carte saine du même modèle tranche.'
         : 'Au-dessus de 5 Ω, pas de court-circuit franc. Le plus souvent, la lecture monte pendant que les condensateurs se chargent.' + (path < Infinity ? ` Elle ne peut pas dépasser ${ohms(path)} : ${by ? by.one.part.name : 'une résistance'} relie la ligne à la masse.` : '') };
     }
     // Tirée vers une alimentation : la lecture passe par elle, elle ne se calcule pas.

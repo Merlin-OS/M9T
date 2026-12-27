@@ -1,4 +1,4 @@
-// Sonde.exe : la page Sonde.html dans sa propre fenêtre Windows.
+// M9T.exe : la page M9T.html dans sa propre fenêtre Windows.
 // Un seul fichier : la page et WebView2 sont à l'intérieur. Se compile avec windows/build.py.
 using System;
 using System.Collections.Generic;
@@ -7,10 +7,12 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -19,12 +21,12 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Sonde")]
-[assembly: AssemblyProduct("Sonde")]
+[assembly: AssemblyTitle("M9T")]
+[assembly: AssemblyProduct("M9T")]
 [assembly: AssemblyDescription("Lecteur de boardviews")]
 [assembly: AssemblyCopyright("Licence MIT")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.7.2", FrameworkDisplayName = ".NET Framework 4.7.2")]
 
 static class Program
@@ -55,16 +57,19 @@ static class Program
         catch (WebView2RuntimeNotFoundException)
         {
             const string text = "Il manque à ce PC un composant gratuit de Microsoft, WebView2.\n\nOuvrir sa page de téléchargement ?";
-            if (MessageBox.Show(text, "Sonde", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            if (MessageBox.Show(text, "M9T", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                 Process.Start("https://developer.microsoft.com/microsoft-edge/webview2/consumer/");
             return;
         }
         catch (Exception e)
         {
-            MessageBox.Show("Sonde n’a pas pu démarrer.\n\n" + e.Message, "Sonde", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("M9T n’a pas pu démarrer.\n\n" + e.Message, "M9T", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
-        Application.Run(new SondeWindow(args.Where(File.Exists).ToArray()));
+        Task clean = Task.Run(() => Updates.Clean());
+        SondeWindow window = new SondeWindow(args.Where(File.Exists).ToArray());
+        Application.Run(window);
+        if (window.Restart) Process.Start(Application.ExecutablePath);
     }
 }
 
@@ -72,6 +77,8 @@ static class Program
 static class Inside
 {
     // Réglages, mesures et notes restent ici, sur ce PC.
+    // Le dossier et l'adresse de la page gardent le premier nom du logiciel, Sonde : les cartes déjà
+    // rangées et les mesures y sont, et les changer les ferait perdre.
     public static readonly string Home = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sonde");
 
@@ -198,22 +205,164 @@ static class BoardFiles
     static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
 }
 
+// Prend la dernière version publiée dans le dépôt GitHub de M9T, la vérifie, puis la met à la
+// place du programme. Même marche que Updates dans mac/M9T.swift.
+static class Updates
+{
+#if ESSAI
+    static readonly string Api = Environment.GetEnvironmentVariable("M9T_ESSAI_ADRESSE") + "/latest";
+    static readonly string Files = Environment.GetEnvironmentVariable("M9T_ESSAI_ADRESSE") + "/";
+#else
+    const string Api = "https://api.github.com/repos/Merlin-OS/M9T/releases/latest";
+    const string Files = "https://github.com/Merlin-OS/M9T/releases/download/";
+#endif
+    static readonly string Exe = Application.ExecutablePath;
+
+    public class Refusal : Exception
+    {
+        public Refusal(string text) : base(text) { }
+    }
+
+    public class Release
+    {
+        public string Version, File, Sha256;
+    }
+
+    public static string Mine
+    {
+        get { return Assembly.GetExecutingAssembly().GetName().Version.ToString(3); }
+    }
+
+    public static string Say(Exception e)
+    {
+        if (e is Refusal) return e.Message;
+        if (e is HttpRequestException || e is TaskCanceledException) return "GitHub ne répond pas. Vérifie ta connexion à Internet, puis réessaie.";
+        return "La mise à jour a échoué, ta version est intacte. " + e.Message;
+    }
+
+    static async Task<byte[]> Get(string url)
+    {
+        using (HttpClient http = new HttpClient { Timeout = TimeSpan.FromMinutes(3), MaxResponseContentBufferSize = 100 << 20 })
+        {
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("M9T");
+            using (HttpResponseMessage answer = await http.GetAsync(url))
+            {
+                int code = (int)answer.StatusCode;
+                if (code == 403 || code == 429) throw new Refusal("GitHub refuse trop de demandes à la suite. Réessaie dans une heure.");
+                if (code != 200) throw new Refusal("GitHub a répondu par une erreur (" + code + "). Réessaie plus tard.");
+                return await answer.Content.ReadAsByteArrayAsync();
+            }
+        }
+    }
+
+    // Rien si la version en cours est la dernière.
+    public static async Task<Release> Latest()
+    {
+        string text = System.Text.Encoding.UTF8.GetString(await Get(Api));
+        Dictionary<string, object> answer;
+        try
+        {
+            answer = new JavaScriptSerializer().DeserializeObject(text) as Dictionary<string, object>;
+        }
+        catch (ArgumentException)
+        {
+            answer = null;
+        }
+        string tag = answer == null ? "" : Text(answer, "tag_name");
+        if (!Regex.IsMatch(tag, @"^v\d{1,6}(\.\d{1,6}){1,3}$")) throw new Refusal("GitHub a envoyé une réponse que M9T ne comprend pas.");
+        string version = tag.Substring(1);
+        if (new Version(version) <= new Version(Mine)) return null;
+        object list;
+        answer.TryGetValue("assets", out list);
+        Dictionary<string, object> asset = ((list as object[]) ?? new object[0]).OfType<Dictionary<string, object>>().FirstOrDefault(a => Text(a, "name") == "M9T.exe");
+        string file = asset == null ? "" : Text(asset, "browser_download_url"), digest = asset == null ? "" : Text(asset, "digest");
+        if (!file.StartsWith(Files, StringComparison.Ordinal) || !digest.StartsWith("sha256:", StringComparison.Ordinal))
+            throw new Refusal("La version " + version + " est annoncée, mais son fichier pour Windows n’est pas encore là. Réessaie plus tard.");
+        return new Release { Version = version, File = file, Sha256 = digest.Substring(7) };
+    }
+
+    static string Text(Dictionary<string, object> from, string key)
+    {
+        object value;
+        return from.TryGetValue(key, out value) && value is string ? (string)value : "";
+    }
+
+    // Un programme en marche ne peut pas être effacé, mais Windows accepte qu'on le renomme.
+    public static async Task Install(Release release)
+    {
+        string fresh = Exe + ".nouveau", old = Exe + ".ancien";
+        try
+        {
+            using (File.Create(fresh)) { }
+        }
+        catch (Exception e)
+        {
+            if (!(e is IOException) && !(e is UnauthorizedAccessException)) throw;
+            throw new Refusal("M9T ne peut pas se remplacer dans ce dossier. Déplace M9T.exe sur le Bureau, ouvre-le de là, puis réessaie.");
+        }
+        try
+        {
+            byte[] data = await Get(release.File);
+            using (SHA256 sha = SHA256.Create())
+                if (!BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new Refusal("Le fichier reçu n’est pas celui que GitHub annonce. Rien n’a été installé.");
+            File.WriteAllBytes(fresh, data);
+            FileVersionInfo about = FileVersionInfo.GetVersionInfo(fresh);
+            if (about.ProductName != "M9T" || new Version(about.FileMajorPart, about.FileMinorPart, about.FileBuildPart) != new Version(new Version(release.Version + ".0").ToString(3)))
+                throw new Refusal("Le fichier reçu n’est pas la version annoncée. Rien n’a été installé.");
+            File.Delete(old);
+            File.Move(Exe, old);
+            try
+            {
+                File.Move(fresh, Exe);
+            }
+            catch (Exception)
+            {
+                File.Move(old, Exe);
+                throw;
+            }
+        }
+        finally
+        {
+            File.Delete(fresh);
+        }
+    }
+
+    // Au démarrage suivant, l'ancienne version peut être encore en train de se fermer.
+    public static void Clean()
+    {
+        for (int i = 0; i < 20 && File.Exists(Exe + ".ancien"); i++)
+        {
+            try
+            {
+                File.Delete(Exe + ".ancien");
+            }
+            catch (Exception)
+            {
+                System.Threading.Thread.Sleep(500);
+            }
+        }
+    }
+}
+
 class SondeWindow : Form
 {
     // Adresse interne, jamais demandée au réseau : « .invalid » n'existe pas sur Internet.
     const string Page = "https://sonde.invalid/";
 
     readonly WebView2 web = new WebView2();
-    readonly byte[] html = Inside.Read("Sonde.html");
+    readonly byte[] html = Inside.Read("M9T.html");
     readonly string place = Path.Combine(Inside.Home, "fenetre.txt");
     string[] files;
     bool saved;
+    Updates.Release next;
+    public bool Restart;
 
     public SondeWindow(string[] files)
     {
         this.files = files;
         bool dark = Dark();
-        Text = "Sonde";
+        Text = "M9T";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         AutoScaleMode = AutoScaleMode.None;
         MinimumSize = new Size(480, 360);
@@ -242,7 +391,7 @@ class SondeWindow : Form
         }
         catch (Exception e)
         {
-            MessageBox.Show(this, "Sonde n’a pas pu s’ouvrir.\n\n" + e.Message, "Sonde", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, "M9T n’a pas pu s’ouvrir.\n\n" + e.Message, "M9T", MessageBoxButtons.OK, MessageBoxIcon.Error);
             saved = true;
             Close();
             return;
@@ -255,9 +404,9 @@ class SondeWindow : Form
         set.IsSwipeNavigationEnabled = false;
         set.IsGeneralAutofillEnabled = false;
         set.IsPasswordAutosaveEnabled = false;
-        set.IsReputationCheckingRequired = false; // aucune adresse envoyée à Microsoft : il n'y a que la page de Sonde
+        set.IsReputationCheckingRequired = false; // aucune adresse envoyée à Microsoft : il n'y a que la page de M9T
 
-        // La fenêtre ne montre que la page de Sonde. Tout le reste est refusé.
+        // La fenêtre ne montre que la page de M9T. Tout le reste est refusé.
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
         core.WebResourceRequested += (s, e) =>
         {
@@ -284,13 +433,15 @@ class SondeWindow : Form
             int n;
             if (ask == "sonde:pret") SendFiles();
             else if (ask == "sonde:chercher") SendFound();
+            else if (ask == "sonde:maj") Look();
+            else if (ask == "sonde:installer") Install();
             else if (ask.StartsWith("sonde:lire:") && int.TryParse(ask.Substring(11), out n)) SendOne(n);
         };
         core.Navigate(Page);
         web.Focus();
     }
 
-    // Les fichiers déposés sur l'icône de Sonde.exe, ou ouverts « avec » Sonde.
+    // Les fichiers déposés sur l'icône de M9T.exe, ou ouverts « avec » M9T.
     void SendFiles()
     {
         if (files.Length == 0) return;
@@ -305,7 +456,7 @@ class SondeWindow : Form
         catch (Exception e)
         {
             files = new string[0];
-            MessageBox.Show(this, "Impossible de lire ce fichier.\n\n" + e.Message, "Sonde", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, "Impossible de lire ce fichier.\n\n" + e.Message, "M9T", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -348,6 +499,39 @@ class SondeWindow : Form
             }
         }
         Post(new { n, data });
+    }
+
+    // ------------------------------------------------------- mise à jour
+
+    // Seulement quand l'utilisateur appuie sur le bouton : M9T ne demande rien de lui-même.
+    async void Look()
+    {
+        try
+        {
+            next = await Updates.Latest();
+            Post(new { maj = next == null ? "derniere" : "nouvelle", version = next == null ? Updates.Mine : next.Version, actuelle = Updates.Mine });
+        }
+        catch (Exception e)
+        {
+            Post(new { maj = "erreur", texte = Updates.Say(e) });
+        }
+    }
+
+    async void Install()
+    {
+        Updates.Release release = next;
+        next = null;
+        if (release == null) return;
+        try
+        {
+            await Updates.Install(release);
+            Restart = true;
+            Close();
+        }
+        catch (Exception e)
+        {
+            Post(new { maj = "erreur", texte = Updates.Say(e) });
+        }
     }
 
     // Avant de fermer, la page enregistre la dernière mesure tapée.

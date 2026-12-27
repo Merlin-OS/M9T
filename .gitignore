@@ -2,6 +2,8 @@
 .claude/
 __pycache__/
 *.pyc
-/dist/Sonde.exe
+/dist/M9T.exe
 # Jamais de vrais boardviews ni de clés dans le dépôt.
 /cartes/
+/dist/M9T.dmg
+/essai/

@@ -20,7 +20,17 @@ const SondeDoctor = (() => {
     fan: { name: 'Ventilateur', net: /FAN/i },
     sensor: { name: 'Capteurs', net: /THMSNS|TEMP|THERM|NTC|TDIODE|SMC_SNS/i },
     camera: { name: 'Caméra', net: /CAM(ERA)?(\d|_|$)|(^|_)CSI/i },
+    // tap : une pièce au bout d'une nappe. Sans prise reconnue sur la carte, il n'y a rien à montrer.
+    mic: { name: 'Micro', net: /(^|_)D?MIC(_|\d|$)/i, tap: true },
+    kbd: { name: 'Clavier', net: /KBD|KEYB|(^|_)IPD(_|$)/i, tap: true },
+    tpad: { name: 'Trackpad', net: /TPAD|TRACKPAD|TOUCHPAD|(^|_)IPD(_|$)/i, tap: true },
+    touchid: { name: 'Touch ID', net: /TOUCH_?ID|MESA/i, tap: true },
+    lid: { name: 'Capteur d’ouverture', net: /(^|_)LID(_|$)|(^|_)LAS(_|\d|$)|HALL/i, tap: true },
+    button: { name: 'Bouton d’allumage', net: /ON_?OFF(_|$)|PWR_?BTN|POWER_?BUTTON|ON_?KEY/i, tap: true },
+    plugs: { name: 'Toutes les prises' },
   };
+  // Leurs lignes passent par trop de prises pour en désigner une.
+  const NOPLUG = ['standby', 'main', 'core', 'rom', 'plugs'];
 
   /* say : ce que l'utilisateur lit. words : ce qui le reconnaît dans une description, sans accents.
    * look : circuits dans l'ordre, avec la raison. stop : étape de la mise en route où ça s'arrête. */
@@ -72,8 +82,12 @@ const SondeDoctor = (() => {
     fan: { say: 'Ventilateur à fond ou surchauffe', words: /ventil|chauff|chaud/g, stop: 'main', chain: 'boot', look: [['sensor', 'Un capteur muet met les ventilateurs à fond.'], ['fan', 'Le ventilateur et sa commande.'], ['main', 'Une ligne en court-circuit partiel chauffe.']], end: 'Rien d’anormal sur ces lignes. Cherche ce qui chauffe avec une caméra thermique.' },
     wifi: { say: 'Plus de Wi-Fi ou de Bluetooth', words: /wi.?fi|bluetooth/g, stop: 'main', chain: 'boot', look: [['wifi', 'Le module et ses alimentations.']], end: 'Le module est alimenté. Vérifie les antennes et leurs prises, puis le module.' },
     lan: { say: 'Plus de réseau par câble', words: /ethernet|reseau|cable rj/g, stop: 'main', chain: 'boot', look: [['lan', 'La puce réseau et ses alimentations.']], end: 'La puce réseau est alimentée. Vérifie la prise et le câble.' },
-    audio: { say: 'Plus de son', words: /(^| )son( |$)|haut.?parleur|audio|micro/g, stop: 'main', chain: 'boot', look: [['audio', 'L’amplificateur et ses alimentations.']], end: 'Le circuit du son est alimenté. Mesure les haut-parleurs : quelques ohms chacun.' },
+    audio: { say: 'Plus de son', words: /(^| )son( |$)|haut.?parleur|audio|micro/g, stop: 'main', chain: 'boot', look: [['audio', 'L’amplificateur et ses alimentations.'], ['mic', 'Le micro arrive par sa propre nappe.']], end: 'Le circuit du son est alimenté. Mesure les haut-parleurs : quelques ohms chacun.' },
     camera: { say: 'Plus de caméra', words: /camera|webcam/g, stop: 'main', chain: 'boot', look: [['camera', 'La caméra et ses alimentations.']], end: 'La caméra est alimentée. Vérifie sa nappe, puis essaie un autre module.' },
+    keys: { say: 'Clavier, trackpad ou Touch ID muet', words: /clavier|trackpad|touches|pave tactile|touch.?id|empreinte/g, stop: 'main', chain: 'boot', look: [['kbd', 'Le clavier arrive par cette nappe.'], ['tpad', 'Le trackpad arrive par cette nappe.'], ['touchid', 'Le bouton Touch ID arrive par cette nappe.']], end: 'La prise et ses lignes sont bonnes. Essaie un autre clavier, un autre trackpad ou une autre nappe.' },
+    button: { say: 'Le bouton d’allumage ne fait rien', words: /bouton/g, stop: 'standby', chain: 'boot', look: [['button', 'Carte branchée, cette ligne est le plus souvent haute au repos et tombe à 0 V quand tu appuies.']], end: 'La prise et la ligne du bouton sont bonnes. Essaie un autre bouton.' },
+    lid: { say: 'Se met en veille tout seul, capot ouvert', words: /veille|capot|capteur d.?(angle|ouverture)|aimant/g, stop: 'main', chain: 'boot', look: [['lid', 'Ce capteur dit à la machine si l’écran est ouvert.']], end: 'La prise et la ligne du capteur sont bonnes. Essaie un autre capteur.' },
+    plugs: { say: 'Une nappe mal remise', words: /nappe|rebranch|remont/g, stop: 'main', chain: 'boot', look: [['plugs', 'Une seule nappe mal mise suffit à bloquer la machine.']], end: 'Toutes les prises sont bonnes : la panne est ailleurs.' },
     short: { say: 'Un court-circuit à localiser', words: /court.?circuit|jus|fumee|brul/g, stop: 'input', chain: 'boot', only: 'o', look: [['input', 'Un court-circuit à l’entrée bloque tout.'], ['standby', 'Puis les lignes toujours présentes.'], ['main', 'Puis celles du démarrage.'], ['storage', 'Puis les circuits un par un.'], ['ram', ''], ['usb', ''], ['display', ''], ['audio', '']], end: 'Aucun court-circuit sur les lignes vérifiées.' },
   };
 
@@ -114,10 +128,34 @@ const SondeDoctor = (() => {
   // ------------------------------------------------------------- circuits
 
   const isU = (p) => SondeBoard.family(p) === 'u' && !p.absent;
+  // KiCad met le nom de la feuille devant celui de la ligne : /WiFi et HDMI/TX0. Seule la fin compte.
+  const nameOf = (n) => (n.name[0] === '/' ? n.name.slice(n.name.lastIndexOf('/') + 1) : n.name);
+
+  // Ce que porte chaque prise : { circuit: nombre de lignes }, d'après leurs noms.
+  function plugs(bench) {
+    if (bench.plugs) return bench.plugs;
+    bench.plugs = bench.board.parts.filter((p) => SondeBoard.family(p) === 'j' && !p.absent && p.pins.length > 1).map((part) => {
+      const nets = [...new Set(part.pins.map((p) => p.net).filter((n) => !'gndnc'.includes(n.kind)))];
+      const hits = {};
+      for (const [key, c] of Object.entries(CIRCUITS)) if (c.net) hits[key] = nets.filter((n) => c.net.test(nameOf(n))).length;
+      return { part, nets, hits };
+    }).filter((x) => x.nets.length);
+    return bench.plugs;
+  }
+  const share = (x, key) => x.hits[key] / x.nets.length;
+  const carries = (x, key) => x.hits[key] > 0 && (share(x, key) >= 0.3 || x.hits[key] >= 3 || !!CIRCUITS[key].tap);
+  // À quoi sert une prise, en clair. Vide quand ses lignes ne le disent pas.
+  function serves(bench, part) {
+    if (bench.input && bench.input.plug === part) return CIRCUITS.input.name;
+    const x = plugs(bench).find((y) => y.part === part);
+    if (!x) return '';
+    const keys = Object.keys(x.hits).filter((k) => !NOPLUG.includes(k) && carries(x, k) && (!CIRCUITS[k].tap || share(x, k) >= 0.3)).sort((a, b) => x.hits[b] - x.hits[a]);
+    return keys.slice(0, 2).map((k) => CIRCUITS[k].name).join(', ');
+  }
   function circuit(bench, key) {
     if (!bench.found) bench.found = new Map();
     if (bench.found.has(key)) return bench.found.get(key);
-    const { name, net: re } = CIRCUITS[key];
+    const { name, net: re, tap } = CIRCUITS[key];
     const { board, levels, root, ground } = bench;
     const L = (n) => levels.get(root(n)) || {};
     const chips = [];
@@ -137,22 +175,22 @@ const SondeDoctor = (() => {
       const known = power.filter((n) => L(n).v && n.rule !== 'core' && !Object.values(CIRCUITS).some((c) => c.net && c.net.test(n.name)) && L(n).v <= 8 && L(n).when !== 'plug' && !/BST|BOOST|VLDO/i.test(n.name));
       nets = known.filter((n) => L(n).when === 'on');
       if (nets.length < 3) nets = known;
-    } else {
+    } else if (re) {
       const seen = [];
       for (const part of board.parts) {
         if (part.absent || part.pins.length < 4 || !'uj'.includes(SondeBoard.family(part))) continue;
         const own = part.pins.filter((p) => !'gndnc'.includes(p.net.kind));
-        const hits = own.filter((p) => re.test(p.net.name)).length;
+        const hits = own.filter((p) => re.test(nameOf(p.net))).length;
         if (hits >= Math.max(2, own.length * 0.3)) seen.push([part, hits * (isU(part) ? 2 : 1)]);
       }
       chips.push(...seen.sort((a, b) => b[1] - a[1]).slice(0, 4).map((x) => x[0]));
       if (key === 'core') {
-        nets = power.filter((n) => n.rule === 'core' || re.test(n.name));
+        nets = power.filter((n) => n.rule === 'core' || re.test(nameOf(n)));
         chips.length = 0;
         const big = board.parts.filter(isU).sort((a, b) => b.pins.length - a.pins.length)[0];
         if (big) chips.push(big);
       } else {
-        nets = power.filter((n) => re.test(n.name));
+        nets = power.filter((n) => re.test(nameOf(n)));
         for (const c of chips) if (isU(c)) nets.push(...c.pins.map((p) => p.net).filter((n) => n.kind === 'pwr' && root(n) !== ground));
       }
     }
@@ -164,7 +202,7 @@ const SondeDoctor = (() => {
       const r = root(n);
       if (/DISCH|_SNS$|SENSE/i.test(n.name)) continue;
       const now = rails.get(r);
-      const own = !!re && re.test(n.name);
+      const own = !!re && re.test(nameOf(n));
       if (now) now.own = now.own || own; else rails.set(r, { net: biggest(r) || n, own });
     }
     const size = (x) => x.net.pins.length;
@@ -174,11 +212,24 @@ const SondeDoctor = (() => {
     const list = all.map((x) => x.net);
     const made = { key, name, chips, rails: list.slice(0, key === 'input' ? 3 : 6), more: Math.max(0, list.length - 6) };
     if (key === 'input' && bench.input) made.rails.sort((a, b) => (b === bench.input.net) - (a === bench.input.net));
+    // Les prises à regarder, celle qui sert le plus à ce circuit d'abord.
+    made.plugs = key === 'plugs' ? plugs(bench).map((x) => x.part)
+      : key === 'input' ? [bench.input && bench.input.plug].filter(Boolean)
+        : NOPLUG.includes(key) ? [] : plugs(bench).filter((x) => carries(x, key)).sort((a, b) => share(b, key) - share(a, key)).slice(0, 4).map((x) => x.part);
+    // Ses fils, quand la pièce au bout de la nappe n'a pas d'alimentation à son nom.
+    made.taps = tap ? [...new Set(made.plugs.flatMap((p) => p.pins.map((q) => q.net)))].filter((n) => n.kind === 'sig' && re.test(nameOf(n)) && !/^TP_|^NC_/i.test(nameOf(n))).slice(0, 4) : [];
+    if (tap && !made.plugs.length) Object.assign(made, { chips: [], rails: [], more: 0 });
+    // Mémoire vive posée dans le boîtier du processeur (puces Apple) : c'est lui qui reçoit ses lignes.
+    if (key === 'ram' && !chips.length) {
+      const eats = (p) => p.pins.filter((q) => made.rails.some((n) => root(n) === root(q.net))).length;
+      const top = board.parts.filter((p) => isU(p) && p.pins.length > 200).map((p) => [p, eats(p)]).sort((a, b) => b[1] - a[1])[0];
+      if (top && top[1] >= 8) { chips.push(top[0]); made.inside = true; }
+    }
     bench.found.set(key, made);
     return made;
   }
   const same = (bench, n, key) => circuit(bench, key).rails.some((r) => bench.root(r) === bench.root(n));
-  const exists = (bench, key) => { const c = circuit(bench, key); return c.rails.length > 0 && (key !== 'charge' || c.chips.length > 0); };
+  const exists = (bench, key) => { const c = circuit(bench, key); return key === 'charge' ? c.rails.length > 0 && c.chips.length > 0 : c.rails.length + c.plugs.length + c.taps.length > 0; };
 
   // Les pannes qui ont un sens sur cette carte.
   const possible = (bench) => Object.keys(SYMPTOMS).filter((k) => (!SYMPTOMS[k].need || exists(bench, SYMPTOMS[k].need)) && SYMPTOMS[k].look.some(([c]) => !['input', 'standby', 'main'].includes(c) || k === 'dead' || k === 'short' || k === 'loop' ? exists(bench, c) : false));
@@ -194,6 +245,7 @@ const SondeDoctor = (() => {
     const text = done[step.id];
     if (text === undefined) return { state: 'todo' };
     if (text === 'skip') return { state: 'skip', text: 'Passée' };
+    if (step.mode === 'look') return text === 'bad' ? { state: 'bad', reads: 'plug', text: 'Défaut trouvé' } : { state: 'ok', text: 'Rien d’anormal' };
     const want = SondeBench.expect(bench, { mode: step.mode, red: step.net, black: groundOf(bench), power: step.power });
     const m = SondeBoard.readValue(text, step.mode);
     const v = SondeBench.verdict(step.mode, m, want, step.net.rule);
@@ -236,12 +288,13 @@ const SondeDoctor = (() => {
   }
 
   /* Où en est le diagnostic. done : { mesure: texte tapé }. Rend les circuits avec leurs mesures,
-   * la prochaine à faire, et la conclusion quand il y en a une. */
-  function examine(bench, key, done, first) {
+   * la prochaine à faire, et la conclusion quand il y en a une. first : circuits à voir d'abord ;
+   * told : ce qui les désigne. */
+  function examine(bench, key, done, first, told = 'Désigné par le journal.') {
     const s = SYMPTOMS[key];
     let look = s.look.filter(([c]) => exists(bench, c));
     if (first && first.length) {
-      const lead = first.filter((c) => exists(bench, c)).map((c) => look.find((x) => x[0] === c) || [c, 'Désigné par le journal.']);
+      const lead = first.filter((c) => exists(bench, c)).map((c) => look.find((x) => x[0] === c) || [c, told]);
       look = [...lead, ...look.filter((x) => !lead.some((y) => y[0] === x[0]))];
     }
     const out = [];
@@ -252,15 +305,20 @@ const SondeDoctor = (() => {
       const it = circuit(bench, c);
       const rails = it.rails.filter((n) => !used.has(bench.root(n)));
       for (const n of rails) used.add(bench.root(n));
-      const steps = rails.map((n) => stepOf(bench, 'o', n));
+      const steps = [];
+      if (it.plugs.length && s.only !== 'o') steps.push({ id: 'look|' + c, mode: 'look', parts: it.plugs, power: 'off', net: null });
+      steps.push(...it.taps.map((n) => stepOf(bench, 'd', n)), ...rails.map((n) => stepOf(bench, 'o', n)));
       if (s.only !== 'o') steps.push(...rails.map((n) => stepOf(bench, 'v', n)));
       const rows = steps.map((step) => ({ step, read: readOf(bench, step, done) }));
       const box = { circuit: it, why, rows };
       if (!rows.length) continue;
       out.push(box);
       if (end || next) continue;
+      if (rows[0].read.reads === 'plug') { end = { kind: 'plug', parts: it.plugs, box }; continue; }
       const short = rows.find((r) => r.read.reads === 'short' && r.read.state === 'bad') || rows.find((r) => r.read.reads === 'short' && r.read.state === 'warn');
       if (short) { end = { kind: 'short', net: short.step.net, sure: short.read.state === 'bad', box, ...suspects(bench, short.step.net) }; continue; }
+      const cut = rows.find((r) => r.step.mode === 'd' && r.read.reads === 'open');
+      if (cut) { end = { kind: 'cut', net: cut.step.net, parts: it.plugs, box }; continue; }
       const dead = rows.find((r) => r.step.mode === 'v' && ['dead', 'off'].includes(r.read.reads));
       if (dead) {
         // Remonte vers ce qui alimente la ligne absente, cinq fois au plus.
@@ -301,5 +359,5 @@ const SondeDoctor = (() => {
     return list.map((x, n) => ({ ...x, state: i < 0 || n < i ? 'ok' : n === i ? 'stop' : 'never' }));
   }
 
-  return { CIRCUITS, SYMPTOMS, CHAINS, understand, circuit, possible, examine, replay, suspects, upstream, plain };
+  return { CIRCUITS, SYMPTOMS, CHAINS, serves, understand, circuit, possible, examine, replay, suspects, upstream, plain };
 })();

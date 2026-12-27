@@ -2,7 +2,7 @@
  *   node tests/run.js      (ou jsc tests/run.js sur Mac, depuis la racine)
  */
 const isNode = typeof process !== 'undefined' && process.versions && process.versions.node;
-const SOURCES = ['crypt', 'geo', 'outline', 'xzz', 'pads', 'cad', 'guess', 'parsers', 'board', 'check', 'strokes', 'plugs', 'real', 'notation', 'bench', 'plan', 'shelf', 'doctor', 'journal'].map((n) => 'src/' + n + '.js').concat('tests/demo.js');
+const SOURCES = ['crypt', 'geo', 'outline', 'xzz', 'pads', 'cad', 'guess', 'parsers', 'board', 'check', 'strokes', 'plugs', 'real', 'notation', 'bench', 'guide', 'plan', 'shelf', 'doctor', 'journal', 'machine', 'dossier'].map((n) => 'src/' + n + '.js').concat('tests/demo.js');
 const print_ = isNode ? console.log : print;
 const readBytes = isNode ? (p) => new Uint8Array(require('fs').readFileSync(p)) : (p) => new Uint8Array(read(p, 'binary'));
 for (const f of SOURCES) {
@@ -1340,6 +1340,114 @@ test('multimètre : où poser les pointes, et qui fabrique la ligne', () => {
   const made = (n) => SondeBench.sources(B, net(n)).map((s) => s.part.name);
   same([made('PP3V3'), made('PP_CORE'), made('VSYS'), made('PP5V')], [['U3', 'L2'], ['U3', 'L5'], ['U2', 'L1'], ['F2']]);
 });
+// Une broche d'une ligne sur une pièce donnée, et les billes cachées sous les puces.
+const pinOf = (b, part, name) => b.partByName.get(part).pins.find((p) => p.net.name === name);
+const buriedIn = (b) => (p) => SondeReal.covered(b, p);
+// Le logiciel s'appelait Sonde. Ces adresses mènent aux cartes et aux mesures déjà rangées.
+test('nom : le rangement des données n’a pas suivi le changement de nom', () => {
+  const read = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', f), 'utf8');
+  const [win, app, shelf] = ['windows/M9T.cs', 'src/app.js', 'src/shelf.js'].map(read);
+  same([win.includes('SpecialFolder.LocalApplicationData), "Sonde")'), win.includes('Page = "https://sonde.invalid/"'), app.includes("getItem('sonde:' + key)"), shelf.includes("const BASE = 'sonde';"), app.includes("data.app !== 'sonde'")], Array(5).fill(true));
+});
+test('guidage : chaque rond donne une valeur, chaque absence de rond a sa raison', () => {
+  const b = DEMO();
+  const { B, net } = benchOf(b);
+  const hidden = buriedIn(b);
+  const gnd = net('GND').pins[0];
+  const wrong = [];
+  for (const [mode, power] of [['v', 'on'], ['v', 'plug'], ['o', 'off'], ['d', 'off'], ['b', 'off'], ['c', 'off']]) {
+    const L = SondeGuide.lines(B, { mode, power, side: 'T', hidden });
+    const set = new Set([...L.strong, ...L.weak]);
+    if (!set.size || !L.best.length || !L.best.every((p) => set.has(p))) wrong.push(mode + ' : aucun rond');
+    for (const p of b.nets.flatMap((n) => n.pins)) {
+      if (p === gnd || hidden(p) || (p.side !== 'O' && p.side !== 'T')) { if (set.has(p)) wrong.push('rond mal placé ' + p.net.name); continue; }
+      const got = SondeGuide.reads(B, { mode, power, [SondeGuide.line(mode)]: p, [SondeGuide.ground(mode)]: gnd });
+      if (SondeGuide.atGround(B, p)) { if (set.has(p)) wrong.push('rond de mesure à la masse'); } else if ((got.kind === 'value') !== set.has(p)) wrong.push([mode, p.net.name, got.kind].join(' '));
+      if (got.kind === 'nothing' && !got.why) wrong.push('rien, sans raison : ' + p.net.name);
+    }
+  }
+  same(wrong.slice(0, 5), []);
+});
+test('guidage : où il ne se passe rien, et pourquoi', () => {
+  const b = DEMO();
+  const { B, net } = benchOf(b);
+  const [rail, gnd] = [net('PP3V3').pins[0], net('GND').pins[0]];
+  const say = (o) => { const r = SondeGuide.reads(B, { mode: 'v', power: 'on', red: rail, black: gnd, ...o }); return [r.kind, r.why]; };
+  same(say({})[0], 'value');
+  same(say({ power: 'off' }), ['nothing', 'La carte est débranchée : aucune tension nulle part.']);
+  // Carte branchée mais éteinte : une ligne qui n'arrive qu'au démarrage n'a pas de gros rond.
+  const strong = (power) => SondeGuide.lines(B, { mode: 'v', power, side: 'T', hidden: () => false }).strong.some((p) => p.net.name === 'PP5V');
+  same([strong('on'), strong('plug')], [true, false]);
+  same(say({ red: net('PP3V3').pins[1], black: rail })[0], 'nothing');
+  same(say({ red: net('GND').pins[1] }), ['nothing', 'Les deux pointes sont à la masse.']);
+  same(say({ red: b.nets.find((n) => n.kind === 'nc').pins[0] }), ['nothing', 'Cette broche n’est reliée à rien.']);
+  same(/vernis/.test(say({ red: { miss: true } })[1]), true);
+  same(/boîtier/.test(say({ red: { miss: true, part: b.partByName.get('U1') } })[1]), true);
+  same([say({ mode: 'o' })[0], say({ mode: 'o', power: 'off' })[0]], ['alert', 'value']);
+  same(say({ mode: 'c', power: 'off', red: net('I2C1_SDA').pins[0] }), ['nothing', 'Aucun condensateur entre ces deux points.']);
+  same(['v', 'o', 'd', 'b', 'c'].map(SondeGuide.idle), ['0,00 V', 'OL', 'OL', 'OL', '0,000 nF']);
+});
+test('guidage : l’autre pointe va au bon endroit, selon la pièce et le réglage', () => {
+  const b = DEMO();
+  const { B, net } = benchOf(b);
+  const [r1, r2] = b.partByName.get('R103').pins;
+  const cap = b.parts.find((p) => p.name[0] === 'C' && p.pins.some((q) => q.net.name === 'PP3V3') && p.pins.some((q) => q.net.name === 'GND'));
+  const [hot, cold] = [cap.pins.find((q) => q.net.name === 'PP3V3'), cap.pins.find((q) => q.net.name === 'GND')];
+  const to = (mode, pin) => SondeGuide.partner(B, mode, pin);
+  same([to('o', r1) === r2, to('b', r1) === r2, to('v', r1) !== r2, SondeGuide.atGround(B, to('v', r1))], [true, true, true, true]);
+  same(['v', 'o', 'd', 'c'].map((m) => to(m, hot) === cold), [true, true, true, true]);
+  // Même si une autre masse est plus près, les deux pointes restent sur le condensateur.
+  const wide = madeOf([['C1', 300, 500, 'A'], ['C1', 500, 500, 'GND'], ['R1', 300, 530, 'GND'], ['R1', 300, 600, 'B']]);
+  same(SondeGuide.partner(SondeBench.study(wide), 'v', wide.partByName.get('C1').pins[0]).part.name, 'C1');
+  same([to('c', cold) === hot, to('v', cold), to('v', { miss: true })], [true, null, null]);
+  // En diode, les réparateurs mettent la rouge à la masse.
+  same(['v', 'o', 'b', 'c', 'd'].map(SondeGuide.ground), ['black', 'black', 'black', 'black', 'red']);
+  same(['v', 'd'].map(SondeGuide.line), ['red', 'black']);
+  const near = SondeGuide.grounds(B, { pin: hot, side: 'T', hidden: buriedIn(b) });
+  const under = SondeGuide.grounds(B, { pin: hot, side: 'B', hidden: buriedIn(b) });
+  same([...under.near, ...under.big].filter((p) => p.side === 'T' || buriedIn(b)(p)).length, 0);
+  same([near.near.length > 0 && near.near.length <= 10, [...near.near, ...near.big].every((p) => SondeGuide.atGround(B, p) && p.side !== 'B'), new Set(near.big.map((p) => p.part)).size === near.big.length], [true, true, true]);
+});
+test('guidage : une bille sous une puce renvoie vers un point qui se touche', () => {
+  const b = DEMO();
+  const { B } = benchOf(b);
+  const hidden = buriedIn(b);
+  const ball = pinOf(b, 'U1', 'PP3V3') || b.partByName.get('U1').pins.find((p) => p.net.kind === 'pwr');
+  const at = SondeGuide.instead(B, ball, hidden);
+  // La grosse masse sous une puce à broches est cachée elle aussi, pas les broches du bord.
+  const { pins } = b.partByName.get('U3');
+  const belly = pins.reduce((x, y) => (y.r > x.r ? y : x));
+  same([belly.net.name, pins.filter(hidden).length, hidden(belly)], ['GND', 1, true]);
+  same(SondeGuide.grounds(B, { pin: null, side: 'T', hidden }).big.includes(belly), false);
+  same([hidden(ball), hidden(at), B.root(at.net) === B.root(ball.net), SondeGuide.instead(B, at, hidden)], [true, false, true, null]);
+});
+test('guidage : la broche à mesurer sur une pièce choisie par son nom', () => {
+  const b = DEMO();
+  const { B } = benchOf(b);
+  const hidden = buriedIn(b);
+  const on = (name, mode = 'v', power = 'on') => SondeGuide.start(B, b.partByName.get(name), { mode, power, hidden });
+  same([on('R103').net.name, on('F2').net.kind, on('D1').net.name], ['PP3V3', 'pwr', 'VBUS_IN']);
+  same([hidden(on('U3')), on('U3').net.kind], [false, 'pwr']); // une broche du bord, pas la masse du ventre
+  same([hidden(on('U1')), on('U1').net.kind, SondeGuide.instead(B, on('U1'), hidden) !== null], [true, 'pwr', true]);
+  // Une broche qui se touche passe avant une alimentation cachée.
+  same(SondeGuide.start(B, b.partByName.get('R103'), { mode: 'v', power: 'on', hidden: (p) => p.net.name === 'PP3V3' }).net.name === 'PP3V3', false);
+  const wrong = b.parts.filter((p) => p.pins.length && !p.pins.includes(on(p.name, 'o', 'off')));
+  same(wrong.map((p) => p.name), []);
+  const only = madeOf([['TP1', 300, 500, 'GND'], ['R1', 600, 500, 'A'], ['R1', 660, 500, 'GND']]);
+  const M = SondeBench.study(only);
+  same(SondeGuide.start(M, only.partByName.get('TP1'), { mode: 'v', power: 'on', hidden: () => false }).net.name, 'GND');
+});
+test('guidage : une phrase par pièce, seulement quand elle sert', () => {
+  const b = DEMO();
+  const { B } = benchOf(b);
+  const say = (mode, name) => SondeGuide.about(B, mode, b.partByName.get(name).pins[0]);
+  same([/en Ω, une pointe à chaque bout/.test(say('v', 'R103')), say('o', 'R103')], [true, '']);
+  same([/diode/.test(say('v', 'D1')), /OL dans l’autre/.test(say('d', 'D1')), /oscilloscope/.test(say('v', 'Y1')), /transistor/.test(say('o', 'Q1')), /même ligne aux deux bouts/.test(say('v', 'L2')), /doit bipper/.test(say('b', 'L2')), /fusible/.test(say('v', 'F2'))], Array(7).fill(true));
+  same([say('v', 'U1'), SondeGuide.about(B, 'v', { miss: true, part: null })], ['', '']);
+  const off = madeOf([['R1', 300, 500, 'A'], ['R1', 360, 500, 'B']]);
+  off.partByName.get('R1').absent = true;
+  same(/n’est pas montée/.test(SondeGuide.about(SondeBench.study(off), 'o', off.partByName.get('R1').pins[0])), true);
+});
 test('multimètre : le VBUS d’un capteur de courant n’est pas un port USB', () => {
   const { text } = benchOf(madeOf([['C1', 300, 500, 'ISNS_CPU_VBUS'], ['C1', 360, 500, 'GND'], ['C2', 500, 500, 'PP_USBC_VBUS'], ['C2', 560, 500, 'GND']]));
   same([text('v', 'ISNS_CPU_VBUS', 'GND', 'on'), text('v', 'PP_USBC_VBUS', 'GND', 'on')], ['Valeur inconnue', 'environ 5 V']);
@@ -1371,12 +1479,12 @@ const cure = (key, values, first) => {
     const e = SondeDoctor.examine(B, key, done, first);
     if (!e.next) return { end: e.end, asked, done, e };
     const s = e.next.step;
-    asked.push(s.mode + ' ' + s.net.name);
+    asked.push(s.mode + ' ' + (s.net ? s.net.name : s.parts.map((p) => p.name).join(' ')));
     done[s.id] = values(s, B);
   }
   throw new Error('le diagnostic ne finit pas');
 };
-const right = (s, B) => (s.mode === 'o' ? '400' : String(SondeBench.expect(B, { mode: 'v', red: s.net, black: B.ground, power: s.power }).v || 0.8));
+const right = (s, B) => (s.mode === 'look' ? 'ok' : s.mode === 'd' ? '0,45' : s.mode === 'o' ? '400' : String(SondeBench.expect(B, { mode: 'v', red: s.net, black: B.ground, power: s.power }).v || 0.8));
 test('diagnostic : une panne décrite avec ses mots', () => {
   const said = (t) => SondeDoctor.understand(t)[0];
   same(said('il entre en DFU mais la restauration plante quand il installe l’OS, rond avec un point d’exclamation'), 'restore');
@@ -1416,6 +1524,67 @@ test('diagnostic : les pannes proposées et les étapes rejouées suivent la car
   same([steps[0], steps.find((s) => /^check/.test(s)), steps[steps.length - 1]], ['input:ok', 'check:stop', 'end:never']);
   same(SondeDoctor.replay(B, 'restore').find((s) => s.state === 'stop').id, 'copy');
   same(cure('restore', () => 'skip', ['wifi']).e.boxes[0].circuit.key, 'wifi'); // le journal passe devant
+});
+test('diagnostic : une prise se regarde avant de se mesurer, et ses fils se vérifient', () => {
+  const { B } = benchOf(DEMO());
+  const wire = (d) => cure('button', (s) => (s.mode === 'd' ? d : 'ok'));
+  same(wire('0,45').asked, ['look J5', 'd PWR_BTN_L']);
+  same([wire('0,45').end.kind, wire('0,001').end.kind, wire('OL').end.kind], ['clear', 'short', 'cut']);
+  const bent = cure('button', () => 'bad');
+  same([bent.end.kind, bent.end.parts.map((p) => p.name), bent.asked.length], ['plug', ['J5'], 1]);
+  same(cure('dead', right).asked[0], 'look J1'); // la prise d'arrivée d'abord
+  same(cure('short', right).asked.some((x) => /^look/.test(x)), false); // un court-circuit se cherche au multimètre
+  const all = cure('plugs', right);
+  same([all.asked.length, all.end.kind], [1, 'clear']);
+  same(SondeDoctor.circuit(B, 'plugs').plugs.length, B.board.parts.filter((p) => SondeBoard.family(p) === 'j').length);
+  const serves = (n) => SondeDoctor.serves(B, B.board.partByName.get(n));
+  same([serves('J1'), serves('J3'), serves('J4'), serves('J7')], ['Arrivée du courant', 'Écran', 'Ventilateur', 'Son']);
+  same(['keys', 'lid'].some((k) => SondeDoctor.possible(B).includes(k)), false); // rien à montrer : pas proposé
+  // Un fil de bouton qui n'arrive à aucune prise ne se montre pas.
+  const lost = benchOf(madeOf([['U1', 300, 500, 'PWR_BTN_L'], ['U1', 360, 500, 'PP1V8_MIC'], ['U1', 420, 500, 'GND'], ['C1', 700, 500, 'PP1V8_MIC'], ['C1', 760, 500, 'GND']], {})).B;
+  same([SondeDoctor.possible(lost).includes('button'), SondeDoctor.circuit(lost, 'mic').rails.length], [false, 0]);
+});
+test('diagnostic : le nom de la feuille d’un schéma KiCad ne trompe pas', () => {
+  const b = madeOf([['J1', 300, 500, '/WiFi et HDMI/TX0'], ['J1', 360, 500, '/WiFi et HDMI/TX1'], ['J1', 420, 500, '/WiFi et HDMI/FAN_PWM'], ['U1', 700, 500, 'GND']], {});
+  const { B } = benchOf(b);
+  same([SondeDoctor.serves(B, b.partByName.get('J1')), SondeDoctor.circuit(B, 'wifi').plugs.length], ['Ventilateur', 0]);
+});
+test('diagnostic : la mémoire vive d’une puce Apple est dans le boîtier du processeur', () => {
+  const balls = Array.from({ length: 240 }, (_, i) => ['U1', 300 + (i % 20) * 30, 300 + Math.floor(i / 20) * 30, i < 12 ? 'PP1V06_DRAM' : i < 100 ? 'GND' : 'NET' + i]);
+  const { B } = benchOf(madeOf([...balls, ['C1', 1500, 300, 'PP1V06_DRAM'], ['C1', 1560, 300, 'GND']], {}));
+  const it = SondeDoctor.circuit(B, 'ram');
+  same([it.chips.map((p) => p.name), !!it.inside, it.rails.map((n) => n.name)], [['U1'], true, ['PP1V06_DRAM']]);
+});
+test('piste : chaque cause qui se voit sur la carte y mène, au bon endroit', () => {
+  const none = { see: {}, done: {} };
+  for (const [key, c] of Object.entries(SondeMachine.CAUSES)) {
+    const at = SondeMachine.placeOf(key, none);
+    same(!!at, !['simple', 'logiciel'].includes(c.kind) || key === 'firmware', key);
+    if (!at) continue;
+    same(!!SondeDoctor.SYMPTOMS[at.fault], true, key);
+    for (const x of at.first) same(!!SondeDoctor.CIRCUITS[x], true, key + ' ' + x);
+  }
+  // Une restauration ratée se mesure pendant la copie, le stockage d'abord.
+  same(SondeMachine.placeOf('nand', none), { fault: 'storage', first: ['storage'] });
+  same(SondeMachine.placeOf('nand', { see: {}, done: { restore: 'install' } }), { fault: 'restore', first: ['storage'] });
+  same(SondeMachine.placeOf('ram', { see: {}, done: { restore: 'install' } }), { fault: 'restore', first: ['ram'] });
+  same(SondeMachine.placeOf('panel', { see: {}, done: { restore: 'install' } }).fault, 'display');
+  const { B } = benchOf(DEMO());
+  const led = SondeDoctor.examine(B, 'restore', {}, ['wifi'], 'Désigné par la piste retenue.').boxes[0];
+  same([led.circuit.key, led.why], ['wifi', 'Désigné par la piste retenue.']); // absent de la liste de cette panne
+});
+test('multimètre : les gestes de l’atelier se lisent comme en vrai', () => {
+  const b = DEMO();
+  const { B, net } = benchOf(b);
+  const [g1, g2] = net('GND').pins.filter((p) => p.part && p.part.pins.length === 2);
+  const read = (mode, red, black) => { const r = SondeGuide.reads(B, { mode, power: 'off', red, black }); return [r.kind, !!r.want.beep]; };
+  same([read('b', g1, g2), read('o', g1, g2)[0], read('d', g1, g2)[0], read('v', g1, g2)[0], read('c', g1, g2)[0]], [['value', true], 'value', 'value', 'nothing', 'nothing']);
+  const chirp = (caps) => {
+    const list = caps.flatMap((c, i) => [['C' + i, 300 + i * 200, 500, 'PP3V3'], ['C' + i, 360 + i * 200, 500, 'GND']]);
+    const made = benchOf(madeOf([...list, ['U1', 3000, 500, 'PP3V3'], ['U1', 3060, 500, 'GND']], Object.fromEntries(caps.map((c, i) => ['C' + i, c]))));
+    return made.want('b', 'PP3V3', 'GND').chirp;
+  };
+  same([chirp(['10uF']), Math.round(chirp(['470uF', '470uF']) * 1000)], [0, 28]); // un gros réservoir fait un bip bref
 });
 
 // --------------------------------------------------------------- journaux
@@ -1462,6 +1631,309 @@ test('lettres gravées : tout repère et toute valeur s’écrivent, le reste pa
   same(['U7700', 'C77A0', '0,47 µH', '10 µF 6,3 V', '4,7 kΩ', 'BQ25700A/RSNR'].filter((t) => !SondeStrokes.knows(t)), []);
   same(SondeStrokes.knows('电容'), false);
   same(Object.values(SondeStrokes.GLYPHS || {}).every((g) => /^[0-9a-f]+:[()0-9a-f ]*$/i.test(g)), true);
+});
+
+test('correction à la main : la pièce suit, et revient comme avant', () => {
+  const b = DEMO();
+  const [r, l] = ['R101', 'L2'].map((n) => b.partByName.get(n));
+  const shot = (p) => JSON.stringify([p.family, !!p.absent, p.size || null, p.box, p.extent, p.pins.map((q) => q.r)]);
+  const before = b.parts.map((p) => { SondeBoard.family(p); return shot(p); });
+  SondePlan.correct(b, { R101: { kind: 'l', size: [60, 80] }, L2: { fit: 'non' }, constructor: { kind: 'c' } });
+  same([SondeBoard.family(r), r.size, l.absent, SondePlan.proof(r)], ['l', [80, 60], true, 'fix']);
+  same(b.parts.filter((p) => p.auto).map((p) => p.name).sort(), ['L2', 'R101']);
+  const seen = SondeCheck.run(b).checks.find((c) => c.id === 'fixed' || c.title === 'Corrigées par toi');
+  same(seen && seen.n, 2);
+  SondePlan.correct(b, { R101: { kind: 'c' } });
+  same([SondeBoard.family(r), SondeBoard.family(l), !!l.absent, JSON.stringify(r.box) === JSON.stringify(r.auto.box)], ['c', 'l', false, true]);
+  SondePlan.correct(b, {});
+  same(b.parts.map(shot).filter((s, i) => s !== before[i]), []);
+});
+test('correction à la main : elle l’emporte sur le schéma, même lu après', () => {
+  const b = DEMO();
+  const r = b.partByName.get('R101');
+  SondePlan.correct(b, { R101: { kind: 'l' } });
+  SondePlan.correct(b, {});
+  SondePlan.apply(b, { R101: { page: 1, kind: 'r', off: true, value: '10 kΩ' } });
+  SondePlan.correct(b, { R101: { kind: 'l', fit: 'oui' } });
+  same([SondeBoard.family(r), !!r.absent], ['l', false]);
+  SondePlan.correct(b, {});
+  same([SondeBoard.family(r), !!r.absent], ['r', true]);
+});
+test('correction à la main : un fichier de mesures abîmé ne passe pas', () => {
+  const read = (f) => SondePlan.readFix(f);
+  same([null, 'l', {}, { kind: 'constructor' }, { size: [1e9, 3] }, { size: ['40', '20'] }, { size: [NaN, 20] }, { size: [40] }, { fit: true }].map(read), Array(9).fill(null));
+  same(read({ kind: 'l', size: [20, 40], fit: 'non', autre: 1 }), { kind: 'l', fit: 'non', size: [40, 20] });
+});
+test('correction à la main : les pièces identiques ont la même famille et la même empreinte', () => {
+  const b = DEMO();
+  for (const part of b.parts) {
+    const like = SondePlan.twins(b, part);
+    const d = (p) => Math.hypot(p.pins[0].x - p.pins[p.pins.length - 1].x, p.pins[0].y - p.pins[p.pins.length - 1].y);
+    if (like.includes(part) || like.some((p) => p.pins.length !== part.pins.length || SondeBoard.family(p) !== SondeBoard.family(part) || (p.pins.length === 2 && Math.abs(d(p) - d(part)) > 1.6))) throw new Error('mauvais semblable de ' + part.name);
+  }
+  const c = b.partByName.get('C1001');
+  const n = SondePlan.twins(b, c).length;
+  if (!n) throw new Error('aucun semblable');
+  SondePlan.correct(b, { [SondePlan.twins(b, c)[0].name]: { kind: 'r', size: [200, 100] } });
+  same(SondePlan.twins(b, c).length, n, 'une pièce corrigée reste retrouvée');
+});
+test('mise à jour : l’adresse est celle du dépôt, et la page ne se connecte pas', () => {
+  const read = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', f), 'utf8');
+  const [win, mac, page, plist] = ['windows/M9T.cs', 'mac/M9T.swift', 'src/index.html', 'mac/Info.plist'].map(read);
+  for (const text of [win, mac]) for (const url of ['https://api.github.com/repos/Merlin-OS/M9T/releases/latest', 'https://github.com/Merlin-OS/M9T/releases/download/']) same(text.split(url).length, 2, url);
+  same(/connect-src|https?:/.test(/Content-Security-Policy" content="([^"]*)"/.exec(page)[1]), false);
+  same(/AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)/.exec(win)[1], /ShortVersionString<\/key><string>([\d.]+)</.exec(plist)[1], 'même version sur Windows et Mac');
+});
+
+// ------------------------------------------------- la machine simulée
+
+const mac = (start) => { const m = SondeMachine.MACHINES.find((x) => x.id.startsWith(start)); if (!m) throw new Error('machine absente : ' + start); return m; };
+const probe = (m, see, done, cases) => SondeMachine.examine(mac(m), { see, done: done || {} }, cases);
+
+test('machine simulée : chaque règle ne nomme que des causes qui existent', () => {
+  const { ASKS, TRIES, CAUSES, KNOWN, weights } = SondeMachine;
+  const rules = [...Object.values(ASKS).flatMap((a) => Object.values(a.one || a.many)), ...Object.values(TRIES).flatMap((t) => Object.values(t.out))];
+  for (const [say, text] of rules) {
+    same(say.length > 1, true);
+    for (const c of Object.keys(weights(text))) if (c !== '*' && !CAUSES[c]) throw new Error(say + ' : ' + c);
+  }
+  for (const c of Object.values(CAUSES)) {
+    if (c.fault && !SondeDoctor.SYMPTOMS[c.fault]) throw new Error('panne inconnue du diagnostic : ' + c.fault);
+    for (const t of c.cure || []) if (!TRIES[t]) throw new Error(t);
+    same(typeof c.fix, 'string');
+  }
+  for (const k of KNOWN) same([!!CAUSES[k.cause], k.from.length > 5, SondeMachine.MACHINES.some(k.on)].join(), 'true,true,true', k.say);
+  same(new Set(SondeMachine.MACHINES.map((m) => m.id)).size, SondeMachine.MACHINES.length, 'un nom par machine');
+});
+
+test('machine simulée : iMac M1, rond avec « ! », du premier essai jusqu’au stockage', () => {
+  const see = { screen: 'exclam', life: 'signes' };
+  const next = (done) => { const e = probe('iMac 24 pouces M1', see, done); return e.next && e.next.key; };
+  same(next({}), 'dfu');
+  same(next({ dfu: 'vu' }), 'revive');
+  same(next({ dfu: 'vu', revive: 'non' }), 'restore');
+  const end = probe('iMac 24 pouces M1', see, { dfu: 'vu', revive: 'non', restore: 'install' });
+  same([end.causes[0].key, end.end, SondeMachine.CAUSES.nand.fault].join(), 'nand,clear,storage');
+  same(end.causes[0].pro.includes('Restaurer le Mac : ça échoue pendant l’installation du système'), true);
+  same(end.causes.find((c) => c.key === 'firmware').con[0], 'Restaurer le Mac : ça échoue pendant l’installation du système');
+  same(probe('iMac 24 pouces M1', see, { dfu: 'vu', revive: 'ok' }).solved, 'firmware');
+});
+
+test('machine simulée : MacBook Air M4, un modèle dont on n’a pas la carte', () => {
+  const m = mac('MacBook Air 13 et 15 pouces M4');
+  same(/la plus à droite, quand on regarde le côté gauche/.test(SondeMachine.dfuPort(m)), true);
+  same(/MagSafe 3/.test(SondeMachine.chargerOf(m)), true);
+  same(SondeMachine.asksOf(m).includes('led'), true);
+  const e = probe(m.id, { screen: 'noir', life: 'aucun', led: 'eteint' });
+  same(e.next.key, 'charger');
+  same(e.tries.some((t) => ['smc', 'nvram', 'usbboot', 'sticks', 'ssd', 'psu'].includes(t.key)), false, 'rien de réservé aux Intel');
+  same(e.causes.some((c) => ['smc', 'nvram', 'supply', 'disk', 'gpu'].includes(c.key)), false);
+  const last = probe(m.id, { screen: 'noir', life: 'aucun', led: 'eteint', amp: 'bas' }, { charger: 'non', hold: 'non', load: 'non', dfu: 'pas' });
+  same(last.causes[0].key, 'rail');
+});
+
+test('machine simulée : la prise DFU suit la liste d’Apple', () => {
+  const side = (start) => (/gauche, quand|droite, quand|droite, vue|gauche, vue|milieu/.exec(SondeMachine.dfuPort(mac(start))) || [''])[0];
+  const want = {
+    'MacBook Air 13 et 15 pouces M5': 'droite, quand', 'MacBook Air 13 et 15 pouces M3': 'gauche, quand', 'MacBook Air 13 pouces M1': 'gauche, quand', 'MacBook Air 13 pouces Retina': 'droite, quand',
+    'MacBook Pro 14 pouces M4 2024': 'droite, quand', 'MacBook Pro 14 et 16 pouces M4': 'gauche, quand', 'MacBook Pro 14 pouces M3 2023': 'gauche, quand', 'MacBook Pro 16 pouces 2019': 'droite, quand',
+    'MacBook Neo': 'gauche, quand', 'iMac 24 pouces M1': 'droite, vue', 'Mac mini M6': 'milieu', 'Mac mini M4': 'gauche, vue', 'Mac mini Intel 2018': 'droite, vue', 'Mac Studio M1': 'droite, vue', 'MacBook Pro 13 et 15 pouces Retina': '',
+  };
+  for (const [m, s] of Object.entries(want)) same(side(m), s, m);
+});
+
+test('machine simulée : si c’est cette panne, l’enquête la retrouve, sur chaque Mac', () => {
+  const { MACHINES, ASKS, weights, chances, causesOf, asksOf, optionsOf } = SondeMachine;
+  const effect = (text, c) => { const w = weights(text); return c in w ? w[c] : w['*'] || 0; };
+  let count = 0;
+  for (const m of MACHINES) for (const c of causesOf(m)) {
+    if (c === 'host') continue; // n'a de sens qu'une fois le Mac branché à un autre
+    const see = {};
+    for (const ask of ['screen', 'life', 'led', 'lamp', 'moves', 'bad', 'past']) {
+      if (!asksOf(m).includes(ask)) continue;
+      const [w, k] = optionsOf(m, ask).map(([key, rule]) => [effect(rule[1], c), key]).sort((a, b) => b[0] - a[0])[0];
+      if (ask === 'screen' && w <= 0.4) see.screen = 'session';
+      else if (['past', 'bad', 'moves'].includes(ask) ? w >= 1.5 : w > 0) see[ask] = ASKS[ask].many ? [k] : k;
+    }
+    if (see.screen === 'session') for (const k of ['life', 'led', 'lamp']) delete see[k];
+    const done = {};
+    let e = null;
+    for (let i = 0; i < 20; i++) {
+      e = SondeMachine.examine(m, { see, done });
+      same(Math.abs(e.causes.reduce((n, x) => n + x.p, 0) - 1) < 1e-9, true, 'la somme fait un');
+      if (!e.next) break;
+      if (e.next.key in done) throw new Error('essai proposé deux fois : ' + e.next.key);
+      if (e.next.key === 'restore' && done.revive !== 'non') throw new Error('effacer avant de réanimer : ' + m.id);
+      done[e.next.key] = Object.entries(chances(e.next.key, c)).sort((a, b) => b[1] - a[1])[0][0];
+    }
+    const rank = e.causes.findIndex((x) => x.key === c);
+    if (rank > 2 || e.next) throw new Error(`${m.id}, ${c} : rang ${rank + 1} après ${JSON.stringify([see, done])}`);
+    count++;
+  }
+  same(count > 1500, true);
+});
+
+test('machine simulée : une piste écartée le reste, et une réponse retirée la rend', () => {
+  const at = (done) => probe('MacBook Air 13 pouces M1', { screen: 'noir', life: 'aucun' }, done).causes.find((c) => c.key === 'charger');
+  same(at({}).p > 0.1, true);
+  same(at({ charger: 'non' }).p < 0.001, true);
+  same(at({ charger: 'non' }).level, 'Écartée');
+  same(probe('MacBook Air 13 pouces M1', { screen: 'noir', life: 'aucun' }, { charger: 'non', hold: 'non', load: 'non' }).causes[0].key !== 'charger', true);
+});
+
+test('machine simulée : un rapport de plantage collé oriente l’enquête', () => {
+  const read = (t) => SondeJournal.read(t);
+  const heart = read('{"bug_type":"210","panicString":"panic(cpu 0 caller 0xf): userspace watchdog timeout\\nservice returned not alive with context : Missing sensor(s): TB0T TX9Z\\nDebugger message"}');
+  same(heart.tags, ['sensor']);
+  same(heart.more, ['Capteur absent : TB0T, le plus souvent la batterie, sur les Mac.', 'Capteur absent : TX9Z. M9T ne connaît pas ce nom.']);
+  const seen = ['ANS2 Recoverable Panic', 'DCP PANIC', 'AGXMetal fault', 'wlan0 watchdog', 'apcie link timeout', 'SMC PANIC', 'dram error', 'AppleUSBXHCI', 'SEP Panic', 'mystère'].map((t) => read('panic(cpu 1 caller 0xf): "' + t + '"').tags[0]);
+  same(seen, ['storage', 'display', 'gpu', 'wifi', 'pcie', 'power', 'ram', 'usb', 'sep', 'rien']);
+  same([read('Waiting for NAND (28)\nERROR: failed'), read('Flashing firmware (18)\nERROR: failed'), read('Found device in DFU mode\nERROR: failed'), read('Restore Finished'), read('bonjour')].map((r) => (r.tags || []).join()), ['r-stock', 'r-micro', 'r-usb', '', '']);
+  const all = Object.keys(SondeMachine.ASKS.log.many);
+  for (const t of [...seen, 'sensor', 'r-stock', 'r-micro', 'r-usb', 'r-debut']) same(all.includes(t), true, t);
+  const top = (id, tag) => SondeMachine.examine(SondeMachine.find(id), { see: { log: [tag] }, done: {} }, []).causes.slice(0, 2).map((c) => c.key);
+  const imac = SondeMachine.fromTitle('iMac 24 pouces M1, 2021').id;
+  same([top(imac, 'sensor')[0], top(imac, 'storage')[0], top(imac, 'wifi')[0], top(imac, 'ram')[0], top(imac, 'r-stock')[0], top(imac, 'r-usb')[0]], ['sensor', 'nand', 'wifi', 'ram', 'nand', 'host']);
+});
+
+test('machine simulée : une carte rangée retrouve sa machine', () => {
+  const of = (file) => (SondeMachine.fromTitle(SondeShelf.describe(file).title) || {}).id;
+  same(of('820-02009-A.brd'), 'iMac 24 pouces M1 2021');
+  same(SondeMachine.fromTitle('MacBook Pro 13 pouces sans Touch Bar, 2016-2017').name, '13 pouces sans Touch Bar');
+  same(SondeMachine.fromTitle('MacBook Pro 13 pouces Touch Bar, 2016-2017').name, '13 et 15 pouces Touch Bar');
+  same(SondeMachine.fromTitle('MacBook Pro 15 pouces, 2012').name, '13 et 15 pouces');
+  same(SondeMachine.fromTitle('MacBook Pro 15 pouces Retina, 2012').name, '13 et 15 pouces Retina');
+  same(SondeMachine.fromTitle('MacBook Pro 15 pouces, 2010'), null);
+  same(SondeMachine.fromTitle('iPhone 12'), null);
+});
+
+test('machine simulée : une réparation gardée aide la suivante, un fichier abîmé non', () => {
+  const see = { screen: 'pomme', life: 'signes', moves: 'boucle' };
+  const kept = SondeMachine.readCase({ machine: 'MacBook Air 13 pouces M1 2020', cause: 'battery', see, done: { hold: 'non' }, note: 'batterie changée', date: '2026-12-27' });
+  const p = (m, cases) => probe(m, see, {}, cases).causes.find((c) => c.key === 'battery');
+  same(p('MacBook Air 13 pouces M2', [kept]).p > 2 * p('MacBook Air 13 pouces M2', []).p, true);
+  same(p('MacBook Air 13 pouces M2', [kept]).cases.length, 1);
+  same(p('MacBook Pro 13 et 15 pouces Retina', [kept]).cases.length, 0, 'autre famille');
+  same(probe('MacBook Air 13 pouces M2', { screen: 'dossier', bad: ['son'] }, {}, [kept]).causes.some((c) => c.cases.length), false, 'autres signes');
+  same([null, 3, {}, { machine: 'x', cause: 'battery' }, { machine: kept.machine, cause: '__proto__' }].map(SondeMachine.readCase).join(), ',,,,');
+  const odd = SondeMachine.readCase({ machine: kept.machine, cause: 'battery', see: { screen: 'constructor', bad: ['son', 'toString', 4], life: ['aucun'] }, done: { hold: 'valueOf', nul: 'ok' }, note: 5 });
+  same(JSON.stringify([odd.see, odd.done, odd.note]), '[{"bad":["son"]},{},""]');
+});
+
+// ------------------------------------------- le schéma à l'écran
+
+const drawnOf = (code, page = '', more = '') => SondePlan.open(bytesOf(`%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[10 20 210 120]/Rotate 90>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/Contents 4 0 R${page}/Resources<</Font<</F1 5 0 R>>/XObject<</X1 6 0 R>>/ColorSpace<</Cs1[/Separation/Noir/DeviceGray 7 0 R]>>>>>>endobj\n4 0 obj<</Length ${code.length}>>stream\n${code}\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Courier-BoldOblique>>endobj\n6 0 obj<</Type/XObject/Subtype/Form/Matrix[1 0 0 1 50 0]/Length 27>>stream\n0 0 m 5 0 l S 9 w 1 0 0 RG \nendstream endobj\n${more}%%EOF`)).sheet(0);
+
+test('schéma à l’écran : cadre, sens, traits, courbes et couleurs', () => {
+  const s = drawnOf('q 2 0 0 2 10 0 cm 3 w 1 0 0 RG 0 0 m 10 0 l 10 5 l h S Q 0.5 g 1 2 3 4 re f 0 0 m 1 1 2 2 3 3 c 4 4 5 5 v 6 6 7 7 y S 0 0 m 9 9 l n 1 1 m 2 2 l S');
+  same([s.box, s.turn, s.items.length], [[10, 20, 210, 120], 1, 4], 'le cadre et le sens viennent de la page au-dessus');
+  same(s.items[0], { d: [0, 10, 0, 1, 30, 0, 1, 30, 10, 3], fill: null, line: '#ff0000', w: 6 });
+  same(s.items[1], { d: [0, 1, 2, 1, 4, 2, 1, 4, 6, 1, 1, 6, 3], fill: '#808080', line: null, w: 1 }, 'Q rend la couleur et l’échelle d’avant');
+  same(s.items[3].d, [0, 1, 1, 1, 2, 2], 'un tracé abandonné ne revient pas');
+  same(s.items[2].d, [0, 0, 0, 2, 1, 1, 2, 2, 3, 3, 2, 3, 3, 4, 4, 5, 5, 2, 6, 6, 7, 7, 7, 7]);
+  same(drawnOf('', '/Rotate 0/CropBox[0 0 50 40]').box.concat(drawnOf('', '/Rotate -90').turn), [0, 0, 50, 40, 3]);
+});
+
+test('schéma à l’écran : encres, morceaux rappelés, textes visibles et cachés', () => {
+  const ink = (code) => drawnOf(code + ' 0 0 1 1 re f').items[0].fill;
+  same([ink('0 0 0 1 k'), ink('1 0 0 0 k'), ink('0.2 0.4 1 rg'), ink('/Cs1 cs 1 scn'), ink('/Cs1 cs 0 scn'), ink('/Autre cs 1 sc')], ['#000000', '#00ffff', '#3366ff', '#000000', '#ffffff', '#ffffff']);
+  const s = drawnOf('0 1 0 RG 2 w /X1 Do 0 0 m 1 0 l S');
+  same(s.items.map((x) => [x.d, x.line, x.w]), [[[0, 50, 0, 1, 55, 0], '#00ff00', 2], [[0, 0, 0, 1, 1, 0], '#00ff00', 2]], 'un morceau rappelé garde l’encre, puis la rend');
+  const t = drawnOf('BT 1 0 0 rg /F1 10 Tf 0 1 -1 0 40 50 Tm (U1) Tj 3 Tr (cach) Tj ET').items;
+  same([t.length, t[0].t, t[0].face, t[0].fill, t[0].m], [1, 'U1', 'italic bold mono', '#ff0000', [0, 1, -1, 0, 40, 50]]);
+});
+
+test('schéma à l’écran : chaque nom de la carte est situé, dans les quatre sens', () => {
+  const b = boardOf([['C10', 34], ['R20', 34]]);
+  const at = (texts) => SondePlan.named(b, pagesOf(pdfOf(texts, 10))[0]).map((e) => [e.kind, e.name, Math.round(e.x), Math.round(e.y), Math.round(e.w), e.turn]);
+  same(at([[100, 700, 'C10']]), [['part', 'C10', 100, 700, 18, 0]]);
+  same(at([[100, 700, 'x C10,sig1']]), [['part', 'C10', 112, 700, 18, 0], ['net', 'SIG1', 136, 700, 24, 0]], 'chaque mot a sa place dans la phrase');
+  same(at([[100, 300, 'R20', 1], [200, 300, 'R20', 2], [300, 300, 'R20', 3]]).map((e) => e.slice(2)), [[100, 300, 18, 1], [200, 300, 18, 2], [300, 300, 18, 3]]);
+  same(at([[1, 1, 'C100 C1 GN']]), [], 'un nom proche n’est pas le bon');
+});
+
+// ------------------------------------------- réparations et sauvegarde
+
+const sheetData = () => ({ app: 'sonde', version: 1, file: 'x.brd', parts: { C1: { value: '10 µF', note: 'chauffe' } }, nets: { VBUS: { v: { m: '5,1', r: '5' }, o: { m: '120', r: '' }, note: 'entrée' }, GND: { o: { m: '', r: '0' } } }, fault: { key: 'dead', text: '', done: { a: 'ok' }, log: null }, bench: { 'a|b': '3' } });
+const at = (n) => new Date(2026, 11, 27, 10, 0, 0, n);
+
+test('réparations : une nouvelle machine repart sans mesure, et rien n’est perdu', () => {
+  const d = sheetData();
+  SondeFolder.job(d, at(1)).name = 'Client A';
+  SondeFolder.start(d, at(2));
+  same(JSON.stringify(d.nets), JSON.stringify({ VBUS: { v: { m: '', r: '5' }, note: 'entrée' }, GND: { o: { m: '', r: '0' } } }), 'références et notes restent');
+  same([d.parts.C1.note, d.fault, d.bench, d.job.name, d.jobs.length].join('|'), 'chauffe|||' + '|1');
+  d.nets.VBUS.v.m = '4,2';
+  d.job.name = 'Client B';
+  const a = d.jobs[0].id;
+  same(SondeFolder.resume(d, a, at(3)), true);
+  same([d.job.name, d.nets.VBUS.v.m, d.nets.VBUS.v.r, d.nets.VBUS.o.m, d.fault.key, d.bench['a|b'], d.jobs.map((j) => j.name + j.nets.VBUS.v)].join('|'), 'Client A|5,1|5|120|dead|3|Client B4,2');
+  same(SondeFolder.resume(d, 'absent', at(4)), false);
+  same(d.job.name, 'Client A', 'un identifiant inconnu ne change rien');
+});
+
+test('réparations : une machine vide n’encombre pas la liste', () => {
+  const d = { app: 'sonde', version: 1, parts: {}, nets: { VBUS: { v: { m: '', r: '5' } } } };
+  SondeFolder.start(d, at(1));
+  SondeFolder.start(d, at(2));
+  same((d.jobs || []).length, 0);
+  d.job.name = 'Client A';
+  SondeFolder.start(d, at(2));
+  same(d.jobs.map((j) => j.name).join(), 'Client A', 'un nom suffit pour la garder');
+  SondeFolder.drop(d, d.jobs[0].id);
+  d.nets.VBUS.v.m = '5';
+  SondeFolder.start(d, at(2));
+  same([d.jobs.length, new Set([d.job.id, ...d.jobs.map((j) => j.id)]).size].join(), '1,2', 'jamais deux fois le même identifiant');
+});
+
+test('réparations : une machine saine donne les références', () => {
+  const d = sheetData();
+  SondeFolder.start(d, at(1));
+  d.nets.VBUS.v.m = '0,3';
+  same(SondeFolder.reference(d, d.jobs[0].id), 2);
+  same(JSON.stringify([d.nets.VBUS.v, d.nets.VBUS.o]), '[{"m":"0,3","r":"5,1"},{"m":"","r":"120"}]');
+  SondeFolder.drop(d, d.jobs[0].id);
+  same(d.jobs.length, 0);
+});
+
+test('sauvegarde : aller et retour sans perte, et un fichier abîmé ne passe pas', () => {
+  const d = sheetData();
+  SondeFolder.job(d, at(1)).name = 'Client A';
+  SondeFolder.start(d, at(2));
+  d.stars = [{ kind: 'part', name: 'C1' }];
+  d.spots = [{ x: 1, y: 2, side: 'T', text: 'ici', layout: '[false,false,false]' }];
+  d.layout = { flat: false, unit: 'mm' };
+  const back = SondeFolder.unpack(JSON.parse(JSON.stringify(SondeFolder.pack({ abcd1234: d }, [], at(5)))));
+  const plain = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v));
+  same(plain(back.boards.abcd1234), plain(Object.assign({}, d, { fault: undefined, jobs: [Object.assign({}, d.jobs[0], { fault: { key: 'dead', text: '', done: { a: 'ok' }, first: null, log: null } })] })));
+  for (const bad of [null, 1, [], {}, { app: 'm9t' }, { app: 'm9t', kind: 'sauvegarde' }, { app: 'autre', kind: 'sauvegarde', boards: {} }, { app: 'sonde', nets: {} }]) same(SondeFolder.unpack(bad), null);
+  const odd = SondeFolder.unpack({ app: 'm9t', kind: 'sauvegarde', boards: { 'a/../b': d, '<b>': d, zzzz: { app: 'sonde', nets: { N: { v: { m: 5, r: {} } }, M: 'x' }, parts: { P: { fix: { kind: 'c' }, value: ['x'] } }, jobs: [null, { id: '<i>' }, { id: 'ok1', name: 3, nets: { A: { v: '1', zz: '2' } }, fault: { key: 'constructor' } }], fault: { key: 'toString' }, spots: [{ x: 'a' }], layout: { flat: 'oui' } } }, cases: ['x', {}] });
+  same(Object.keys(odd.boards).join(), 'zzzz');
+  same(JSON.stringify([odd.boards.zzzz.nets, odd.boards.zzzz.jobs, odd.boards.zzzz.fault, odd.boards.zzzz.spots, odd.boards.zzzz.layout, odd.cases]), '[{},[{"id":"ok1","name":"","note":"","date":"","nets":{"A":{"v":"1"}},"fault":null,"bench":{}}],null,[],{},[]]');
+});
+
+test('sauvegarde : reprendre n’écrase jamais ce qui est sur l’ordinateur', () => {
+  const here = sheetData();
+  SondeFolder.job(here, at(1)).name = 'Ici';
+  const there = sheetData();
+  SondeFolder.job(there, at(1)).name = 'Ailleurs';
+  there.nets.VBUS.v = { m: '9', r: '8' };
+  there.nets.NEUF = { v: { m: '1', r: '1,1' }, note: 'vu là-bas' };
+  there.parts.C1 = { value: '22 µF' };
+  there.parts.C2 = { value: '1 µF' };
+  const out = SondeFolder.merge(here, there, at(9));
+  same(JSON.stringify([out.nets.VBUS.v, out.nets.NEUF, out.parts.C1.value, out.parts.C2.value, out.job.name]), JSON.stringify([{ m: '5,1', r: '5' }, { note: 'vu là-bas', v: { m: '', r: '1,1' } }, '10 µF', '1 µF', 'Ici']));
+  same(out.jobs.map((j) => j.name + ' ' + j.nets.VBUS.v).join(), 'Ailleurs 9');
+  same(out.jobs[0].id !== out.job.id, true, 'deux réparations gardent deux identifiants');
+  same(SondeFolder.merge(out, there, at(10)).jobs.length, 1, 'reprendre deux fois n’ajoute rien');
+  same(SondeFolder.merge(null, there, at(1)), there);
+});
+
+test('fiche : tout ce qui vient de l’utilisateur ou du fichier est neutralisé', () => {
+  const page = SondeFolder.sheet({ name: '<img src=x onerror=alert(1)>', note: 'a\n"b"', title: 'iMac', rows: [['<b>', 'Tension', '5 V', '', '']], notes: [['C1', '<script>']], end: ['Rien & tout'], image: 'javascript:alert(1)' });
+  same(/<img|<script|onerror=alert\(1\)>|<b>|javascript/.test(page), false);
+  same(/a<br>&quot;b&quot;/.test(page) && /Rien &amp; tout/.test(page) && /&lt;b&gt;/.test(page), true);
+  same(/<img src="data:image\/jpeg;base64,AAAA"/.test(SondeFolder.sheet({ image: 'data:image/jpeg;base64,AAAA' })), true);
 });
 
 print_('\n' + passed + ' réussis, ' + failed + ' ratés');

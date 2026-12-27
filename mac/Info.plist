@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>M9T</string>
+	<key>CFBundleDisplayName</key><string>M9T</string>
+	<key>CFBundleExecutable</key><string>M9T</string>
+	<!-- Les cartes et les mesures sont rangées sous ce nom : ne pas le changer. -->
+	<key>CFBundleIdentifier</key><string>io.github.merlin-os.m9t</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>0.2.0</string>
+	<key>CFBundleVersion</key><string>0.2.0</string>
+	<key>CFBundleIconFile</key><string>m9t</string>
+	<key>CFBundleDevelopmentRegion</key><string>fr</string>
+	<key>CFBundleLocalizations</key><array><string>fr</string></array>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHumanReadableCopyright</key><string>Licence MIT</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>Pour trouver les boardviews et leurs schémas. M9T les lit sans les modifier.</string>
+	<key>NSDesktopFolderUsageDescription</key><string>Pour trouver les boardviews et leurs schémas. M9T les lit sans les modifier.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>Pour trouver les boardviews et leurs schémas. M9T les lit sans les modifier.</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>Boardview ou schéma</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key><array><string>public.data</string></array>
+		</dict>
+	</array>
+</dict>
+</plist>

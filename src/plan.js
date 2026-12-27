@@ -15,7 +15,7 @@ var SondePlan = (function () {
 
   // ------------------------------------------------------------- objets PDF
 
-  const PLAIN = { wide: false, map: null, width: () => 600, unit: 0.001, tall: 1 };
+  const PLAIN = { wide: false, map: null, width: () => 600, unit: 0.001, tall: 1, face: 'sans' };
   // Nom d'un signe dans une police (« seven », « uni00B5 ») en caractère.
   const SIGNS = {
     space: ' ', zero: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9',
@@ -156,11 +156,11 @@ var SondePlan = (function () {
       const of = (name) => get(rules.get(name));
       const V = of('V');
       const way = V >= 4 ? (get((get((of('CF') || new Map()).get((of('StmF') || {}).name)) || new Map()).get('CFM')) || {}).name : 'V2';
-      if ((of('Filter') || {}).name !== 'Standard' || !(V >= 1 && V <= 4) || !/^(V2|AESV2)$/.test(way)) throw new BoardError('Ce PDF est protégé d’une façon que Sonde ne sait pas lire.');
+      if ((of('Filter') || {}).name !== 'Standard' || !(V >= 1 && V <= 4) || !/^(V2|AESV2)$/.test(way)) throw new BoardError('Ce PDF est protégé d’une façon que M9T ne sait pas lire.');
       const P = of('P') | 0;
       const key = SondeCrypt.pdfKey({ R: of('R'), V, O: raw(of('O')), U: raw(of('U')), P, id: raw(get((ids || [])[0])), length: of('Length') || (V === 4 ? 128 : 40), metadata: (of('EncryptMetadata') || {}).op !== 'false' });
-      if (!key) throw new BoardError('Ce PDF demande un mot de passe : Sonde ne peut pas le lire.');
-      if (!(P & 16)) throw new BoardError('Les droits de ce PDF interdisent de copier son texte : Sonde ne le lit pas.');
+      if (!key) throw new BoardError('Ce PDF demande un mot de passe : M9T ne peut pas le lire.');
+      if (!(P & 16)) throw new BoardError('Les droits de ce PDF interdisent de copier son texte : M9T ne le lit pas.');
       return (data, id, gen) => {
         const own = SondeCrypt.md5(Uint8Array.from([...key, id & 255, (id >> 8) & 255, (id >> 16) & 255, gen & 255, (gen >> 8) & 255, ...(way === 'AESV2' ? [115, 65, 108, 84] : [])])).subarray(0, Math.min(16, key.length + 5));
         return way === 'AESV2' ? SondeCrypt.aesDecrypt(own, data) : SondeCrypt.rc4(own, data);
@@ -194,9 +194,9 @@ var SondePlan = (function () {
       node = get(node);
       if (!(node instanceof Map) || seen.has(node)) return;
       seen.add(node);
-      const here = { res: get(node.get('Resources')) || up.res };
+      const here = { res: get(node.get('Resources')) || up.res, box: get(node.get('CropBox')) || get(node.get('MediaBox')) || up.box, turn: node.has('Rotate') ? get(node.get('Rotate')) : up.turn };
       if (node.has('Kids')) for (const k of get(node.get('Kids')) || []) walk(k, here);
-      else pages.push({ node, res: here.res });
+      else pages.push(Object.assign({ node }, here));
     }
     const root = [...objects.values()].filter((o) => o instanceof Map && (o.get('Type') || {}).name === 'Catalog').pop();
     if (root) walk(root.get('Pages'), {});
@@ -265,7 +265,7 @@ var SondePlan = (function () {
       // Police dessinée trait par trait : elle a sa propre échelle.
       const own = (get(f.get('Subtype')) || {}).name === 'Type3' && get(f.get('FontMatrix'));
       const box = own && (get(f.get('FontBBox')) || []).map(get);
-      const out = { wide, map, width: (c) => (widths.has(c) ? widths.get(c) : base), unit: own ? Math.abs(own[0]) : 0.001, tall: (own && Math.abs(own[3] * (box[3] - box[1]))) || 1 };
+      const out = { wide, map, width: (c) => (widths.has(c) ? widths.get(c) : base), unit: own ? Math.abs(own[0]) : 0.001, tall: (own && Math.abs(own[3] * (box[3] - box[1]))) || 1, face: faceOf((get(f.get('BaseFont')) || {}).name || '') };
       fonts.set(f, out);
       return out;
     }
@@ -273,14 +273,42 @@ var SondePlan = (function () {
     // Textes d'une page : { t, x, y, s (hauteur), w (largeur), turn }, y vers le haut. turn compte les
     // quarts de tour du texte ; x et y sont alors ceux de la page tournée pour le lire droit.
     const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+    const codeOf = (n) => [].concat(get(pages[n].node.get('Contents')) || []).map((c) => content(get(c))).join('\n');
     function texts(n) {
-      const { node, res } = pages[n];
       const out = [];
-      const parts = [].concat(get(node.get('Contents')) || []).map((c) => content(get(c)));
-      play(parts.join('\n'), res, [1, 0, 0, 1, 0, 0], out, 0);
+      play(codeOf(n), pages[n].res, [1, 0, 0, 1, 0, 0], out, 0);
       return join(out);
     }
-    function play(code, res, base, out, deep) {
+
+    /* Une page à dessiner : son cadre, son sens, ses tracés et ses textes, dans l'ordre du fichier.
+     *   tracé  { d: [commande, x, y, …], fill, line, w }   commandes 0 aller, 1 trait, 2 courbe, 3 fermer
+     *   texte  { t, m (repère du texte), size, w, face, fill }
+     * Les images et les dégradés ne sont pas dessinés : un schéma n'en a pas besoin. */
+    function sheet(n) {
+      const { res, box, turn } = pages[n];
+      const b = (box || []).map(get);
+      const frame = b.length === 4 && b.every(Number.isFinite) && b[0] !== b[2] && b[1] !== b[3] ? [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])] : [0, 0, 842, 595];
+      const items = [];
+      play(codeOf(n), res, [1, 0, 0, 1, 0, 0], [], 0, items);
+      return { box: frame, turn: (((Math.round((turn || 0) / 90) % 4) + 4) % 4), items };
+    }
+    // Une couleur du fichier, en couleur d'écran.
+    const tone = (v) => Math.max(0, Math.min(255, Math.round((+v || 0) * 255)));
+    const rgb = (r, g, b) => '#' + [r, g, b].map((v) => tone(v).toString(16).padStart(2, '0')).join('');
+    function ink(args, spot) {
+      const v = args.filter((x) => typeof x === 'number');
+      if (v.length === 1) return spot ? rgb(1 - v[0], 1 - v[0], 1 - v[0]) : rgb(v[0], v[0], v[0]);
+      if (v.length === 3) return rgb(...v);
+      if (v.length === 4) return rgb((1 - v[0]) * (1 - v[3]), (1 - v[1]) * (1 - v[3]), (1 - v[2]) * (1 - v[3]));
+      return '#000000';
+    }
+    // Encre à part : 1 veut dire plein, à l'inverse d'un gris.
+    function spotOf(res, name) {
+      const cs = get((get(res && res.get('ColorSpace')) || new Map()).get(name));
+      return Array.isArray(cs) && ['Separation', 'DeviceN'].includes((get(cs[0]) || {}).name);
+    }
+
+    function play(code, res, base, out, deep, pen, from) {
       const r = reader(code);
       let args = [];
       let ctm = base;
@@ -289,6 +317,47 @@ var SondePlan = (function () {
       let line = tm;
       let font = PLAIN;
       let size = 1, lead = 0, gap = 0, blank = 0, zoom = 1, rise = 0;
+      let look = from || { fill: '#000000', line: '#000000', w: 1, fillSpot: false, lineSpot: false, mode: 0 };
+      let path = [];
+      let here = [0, 0];
+      const put = (op, ...xy) => {
+        path.push(op);
+        for (let i = 0; i < xy.length; i += 2) path.push(ctm[0] * xy[i] + ctm[2] * xy[i + 1] + ctm[4], ctm[1] * xy[i] + ctm[3] * xy[i + 1] + ctm[5]);
+        if (xy.length) here = xy.slice(-2);
+      };
+      const paint = (fill, line) => {
+        if (path.length && (fill || line)) pen.push({ d: path, fill: fill ? look.fill : null, line: line ? look.line : null, w: look.w * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) });
+        path = [];
+      };
+      // Les ordres de dessin. Rien n'est lu ici quand on ne veut que les textes.
+      function trace(op, args) {
+        const [a, b, c, d] = args;
+        const set = (o) => { look = Object.assign({}, look, o); };
+        switch (op) {
+          case 'm': put(0, a, b); break;
+          case 'l': put(1, a, b); break;
+          case 'c': put(2, ...args); break;
+          case 'v': put(2, ...here, a, b, c, d); break;
+          case 'y': put(2, a, b, c, d, c, d); break;
+          case 'h': put(3); break;
+          case 're': put(0, a, b); put(1, a + c, b); put(1, a + c, b + d); put(1, a, b + d); put(3); break;
+          case 'S': paint(false, true); break;
+          case 's': put(3); paint(false, true); break;
+          case 'f': case 'F': case 'f*': paint(true, false); break;
+          case 'B': case 'B*': paint(true, true); break;
+          case 'b': case 'b*': put(3); paint(true, true); break;
+          case 'n': path = []; break;
+          case 'w': set({ w: a }); break;
+          case 'g': case 'rg': case 'k': set({ fill: ink(args), fillSpot: false }); break;
+          case 'G': case 'RG': case 'K': set({ line: ink(args), lineSpot: false }); break;
+          case 'cs': set({ fill: '#000000', fillSpot: spotOf(res, a && a.name) }); break;
+          case 'CS': set({ line: '#000000', lineSpot: spotOf(res, a && a.name) }); break;
+          case 'sc': case 'scn': set({ fill: ink(args, look.fillSpot) }); break;
+          case 'SC': case 'SCN': set({ line: ink(args, look.lineSpot) }); break;
+          case 'Tr': set({ mode: a }); break;
+          default:
+        }
+      }
       const down = (x, y) => { line = mul([1, 0, 0, 1, x, y], line); tm = line; };
       function show(v) {
         if (!v || v.s === undefined) return;
@@ -305,14 +374,16 @@ var SondePlan = (function () {
         const turn = (Math.round(Math.atan2(m[1], m[0]) / (Math.PI / 2)) + 4) % 4;
         const [x, y] = [[m[4], m[5]], [m[5], -m[4]], [-m[4], -m[5]], [-m[5], m[4]]][turn];
         if (t.trim()) out.push({ t, x, y, s: Math.abs(tall), w: Math.hypot(m[0], m[1]) * w, turn });
+        if (pen && t.trim() && look.mode !== 3) pen.push({ t, m, size: size * font.tall, w, face: font.face, fill: look.fill });
         tm = mul([1, 0, 0, 1, w, 0], tm);
       }
       for (let v; (v = r.next()) !== null;) {
         if (v.op === undefined) { args.push(v); continue; }
         const [a, b] = args;
+        if (pen) trace(v.op, args);
         switch (v.op) {
-          case 'q': stack.push(ctm); break;
-          case 'Q': ctm = stack.pop() || base; break;
+          case 'q': stack.push([ctm, look]); break;
+          case 'Q': [ctm, look] = stack.pop() || [base, look]; break;
           case 'cm': if (args.length === 6) ctm = mul(args, ctm); break;
           case 'BT': tm = line = [1, 0, 0, 1, 0, 0]; break;
           case 'Tf': font = fontOf(res, a && a.name); size = b || 1; break;
@@ -331,7 +402,7 @@ var SondePlan = (function () {
           case 'TJ': for (const p of a || []) { if (typeof p === 'number') tm = mul([1, 0, 0, 1, (-p / 1000) * size * zoom, 0], tm); else show(p); } break;
           case 'Do': {
             const form = get((get(res && res.get('XObject')) || new Map()).get(a && a.name));
-            if (form && form.data && deep < 5 && (get(form.get('Subtype')) || {}).name === 'Form') play(content(form), get(form.get('Resources')) || res, mul(get(form.get('Matrix')) || [1, 0, 0, 1, 0, 0], ctm), out, deep + 1);
+            if (form && form.data && deep < 5 && (get(form.get('Subtype')) || {}).name === 'Form') play(content(form), get(form.get('Resources')) || res, mul(get(form.get('Matrix')) || [1, 0, 0, 1, 0, 0], ctm), out, deep + 1, pen, look);
             break;
           }
           case 'BI': {
@@ -346,7 +417,49 @@ var SondePlan = (function () {
         args = [];
       }
     }
-    return { pages: pages.length, texts };
+    return { pages: pages.length, texts, sheet };
+  }
+
+  // La police de l'écran la plus proche de celle du PDF.
+  function faceOf(name) {
+    const family = /cour|mono|consol|fixed/i.test(name) ? 'mono' : /times|serif|roman|garamond|georgia/i.test(name) && !/sans/i.test(name) ? 'serif' : 'sans';
+    return (/ital|obli/i.test(name) ? 'italic ' : '') + (/bold|black|heavy/i.test(name) ? 'bold ' : '') + family;
+  }
+
+  /* Un texte de page, remis dans le repère de la page : son coin de départ et ses deux axes. */
+  const spotAt = (t) => [[t.x, t.y], [-t.y, t.x], [-t.x, -t.y], [t.y, -t.x]][t.turn];
+
+  /* Où chaque pièce et chaque ligne de la carte est écrite dans le schéma.
+   * Rend une liste { kind, name, x, y, s, w, turn }, dans le repère de la page. */
+  function named(board, texts) {
+    const nets = board.netWords || (board.netWords = netWords(board));
+    const out = [];
+    for (const t of texts) {
+      for (const m of t.t.matchAll(/[^\s,;()[\]{}=]+/g)) {
+        const part = refOf(board, m[0]);
+        const net = !part && nets.get(m[0].toUpperCase());
+        if (!part && !net) continue;
+        const from = (t.w * m.index) / t.t.length;
+        const at = Object.assign({}, t, { x: t.x + from });
+        const [x, y] = spotAt(at);
+        out.push({ kind: part ? 'part' : 'net', name: part || net, x, y, s: t.s, w: (t.w * m[0].length) / t.t.length, turn: t.turn });
+      }
+    }
+    return out;
+  }
+  // Un nom de ligne tel qu'un schéma l'écrit : KiCad range ses lignes dans des dossiers, pas le PDF.
+  function netWords(board) {
+    const words = new Map();
+    const twice = new Set();
+    for (const n of board.nets) {
+      if (n.kind === 'nc') continue;
+      const short = n.name.toUpperCase().split('/').pop();
+      if (short.length < 2 || /^\d+$/.test(short)) continue;
+      if (short !== n.name.toUpperCase()) { if (words.has(short)) twice.add(short); else words.set(short, n.name); }
+    }
+    for (const w of twice) words.delete(w);
+    for (const n of board.nets) if (n.kind !== 'nc' && n.name.length > 1 && !/^\d+$/.test(n.name)) words.set(n.name.toUpperCase(), n.name);
+    return words;
   }
 
   // Certains PDF écrivent lettre par lettre : les bouts qui se touchent refont un mot.
@@ -446,7 +559,7 @@ var SondePlan = (function () {
 
   /* Schémas où un seul texte dit tout de la pièce (« 0.1U_0402_16V7K »). Dans une colonne, il est
    * souvent plus près du repère d'en dessous que du sien. Mais une bibliothèque de symboles place
-   * toujours la valeur au même endroit par rapport au repère : Sonde cherche cet écart, le plus
+   * toujours la valeur au même endroit par rapport au repère : M9T cherche cet écart, le plus
    * fréquent du document, puis l'écart suivant pour ce qui reste. Chaque texte sert une seule fois. */
   function pair(sheets, board) {
     let links = [];
@@ -958,6 +1071,7 @@ var SondePlan = (function () {
    * dessiné d'après une taille : 'plan' (écrite), 'like' (déduite), ou la raison du doute. */
   function proof(part) {
     const spec = part.spec || {};
+    if (part.auto) return 'fix';
     if (part.real) return 'file';
     if (spec.clash) return `le schéma écrit ${spec.clash}, impossible avec l’écart de ses broches`;
     if (spec.odd) return 'sa taille ne ressemble pas à celle des pièces de même empreinte';
@@ -995,7 +1109,66 @@ var SondePlan = (function () {
     SondeReal.forget(board);
   }
 
+  // -------------------------------------------------- corrections à la main
+
+  /* Ce que l'utilisateur corrige l'emporte sur le fichier et sur le schéma. fixes : nom de pièce →
+   * { kind : famille, size : [longueur, largeur] en millièmes de pouce, fit : 'oui' ou 'non' }.
+   * L'état trouvé par M9T reste dans part.auto, pour pouvoir y revenir. */
+  const KEPT = ['family', 'absent', 'size', 'box', 'extent', 'frame', 'label'];
+  function correct(board, fixes) {
+    let moved = false;
+    for (const part of board.parts) {
+      const fix = Object.prototype.hasOwnProperty.call(fixes, part.name) ? readFix(fixes[part.name]) : null;
+      if (!fix && !part.auto) continue;
+      moved = true;
+      if (part.auto) {
+        for (const k of KEPT) part[k] = part.auto[k];
+        part.pins.forEach((p, i) => { p.r = part.auto.radii[i]; });
+        part.auto = null;
+      }
+      if (!fix) continue;
+      SondeBoard.family(part);
+      part.auto = Object.fromEntries(KEPT.map((k) => [k, part[k]]));
+      part.auto.radii = part.pins.map((p) => p.r);
+      if (fix.kind) part.family = fix.kind;
+      if (fix.fit) part.absent = fix.fit === 'non';
+      if (fix.size && sizable(part)) SondeBoard.resize(part, fix.size);
+    }
+    if (!moved) return;
+    SondeGeo.index(board);
+    SondeReal.forget(board);
+  }
+  const sizable = (part) => part.pins.length >= 2 && part.pins.length <= 4 && !part.real && !part.shape;
+
+  // Une correction relue d'un fichier : rien d'autre que ce qui est attendu n'en sort.
+  function readFix(from) {
+    if (!from || typeof from !== 'object') return null;
+    const out = {};
+    if (typeof from.kind === 'string' && Object.prototype.hasOwnProperty.call(SondeBoard.FAMILIES, from.kind)) out.kind = from.kind;
+    if (from.fit === 'oui' || from.fit === 'non') out.fit = from.fit;
+    if (Array.isArray(from.size) && from.size.length === 2 && from.size.every((v) => Number.isFinite(v) && v >= 5 && v <= 4000)) out.size = [Math.max(...from.size), Math.min(...from.size)];
+    return Object.keys(out).length ? out : null;
+  }
+
+  // Longueur et largeur d'une pièce, telles que M9T les a trouvées ou telles qu'elles sont affichées.
+  function dims(part, auto) {
+    const from = (auto && part.auto) || part;
+    if (from.size) return from.size;
+    const [a, b, , d] = from.box;
+    const sides = [Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(d[0] - a[0], d[1] - a[1])];
+    return [Math.max(...sides), Math.min(...sides)];
+  }
+
+  // Les pièces de même empreinte : même famille pour M9T, même nombre et même écart de broches.
+  function twins(board, part) {
+    const kind = (p) => (p.auto || p).family || SondeBoard.family(p);
+    const gaps = (p) => p.pins.map((q) => Math.hypot(q.x - p.pins[0].x, q.y - p.pins[0].y)).sort((a, b) => a - b);
+    if (part.pins.length < 2) return [];
+    const own = gaps(part);
+    return board.parts.filter((p) => p !== part && p.pins.length === own.length && kind(p) === kind(part) && gaps(p).every((g, i) => Math.abs(g - own[i]) <= 1.5));
+  }
+
   // À augmenter quand la lecture change : les schémas déjà lus le sont alors une nouvelle fois.
   const VERSION = 4;
-  return { VERSION, open, words, match, gather, rails, trusted, alike, apply, proof, sizeOf };
+  return { VERSION, open, named, words, match, gather, rails, trusted, alike, apply, proof, sizeOf, correct, readFix, dims, twins, sizable };
 })();

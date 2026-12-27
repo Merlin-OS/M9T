@@ -1,0 +1,3 @@
+*.sh text eol=lf
+mac/Lisez-moi.txt text eol=lf
+*.swift text eol=lf

@@ -821,5 +821,15 @@ var SondeReal = (function () {
 
   // À augmenter quand le dessin change : les vignettes de « Mes cartes » sont alors refaites.
   const VERSION = 5;
-  return { VERSION, picture, INK, marking, tiny, room, forget, face, prepare, board, pads, bodies, xray, hidden, light };
+  /* Une pointe peut-elle toucher cette broche ? Pas une bille sous une puce, ni la grosse masse
+   * soudée sous le ventre d'une puce dont seules les broches du bord dépassent. */
+  function covered(board, pin) {
+    const look = pin.part && prepare(board).looks.get(pin.part);
+    if (!look || look.hides || family(pin.part) !== 'u' || look.style !== 'chip') return !!(look && look.hides);
+    const [a, b] = local(look.body, ...spot(pin)).map(Math.abs);
+    const half = pin.pad ? Math.max(pin.pad.w, pin.pad.h) / 2 : pin.r;
+    return Math.min(look.body.w / 2 - a, look.body.h / 2 - b) > half + 2;
+  }
+
+  return { VERSION, covered, picture, INK, marking, tiny, room, forget, face, prepare, board, pads, bodies, xray, hidden, light };
 })();

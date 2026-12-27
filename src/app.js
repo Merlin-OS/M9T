@@ -61,6 +61,8 @@
         return false;
       }
     },
+    // Les cartes dont M9T garde des mesures.
+    boards: () => Object.keys(localStorage).filter((k) => k.startsWith('sonde:carte:')).map((k) => k.slice(12)),
   };
 
   let saveTimer = 0;
@@ -187,14 +189,14 @@
     try {
       const all = SondeParsers.unzip(bytes).filter((f) => !/\.(png|jpe?g|gif|bmp|webp|exe|dll|url|html?|docx?|xlsx?)$/i.test(f.name)).map((f) => ({ name: f.name, bytes: f.bytes(), sure: wanted.test(f.name) }));
       const other = all.filter((f) => !f.sure).sort((a, b) => b.bytes.length - a.bytes.length);
-      // Extension inconnue : les fichiers que Sonde sait lire. À défaut, le plus gros, pour dire pourquoi il est refusé.
+      // Extension inconnue : les fichiers que M9T sait lire. À défaut, le plus gros, pour dire pourquoi il est refusé.
       const extra = all.some((f) => f.sure && !PDF.test(f.name)) ? [] : other.filter((f) => isBoard(f.bytes, f.name)).slice(0, 1);
       const keep = all.filter((f) => f.sure || extra.includes(f));
       inside = (keep.length ? keep : other.filter((f) => !/\.(txt|md|csv|json)$/i.test(f.name)).slice(0, 1)).map((f) => new File([f.bytes], f.name));
     } catch (e) {
       return dialog('Impossible d’ouvrir ' + name, h('p', {}, e instanceof SondeParsers.BoardError ? e.message : 'Cette archive est abîmée.'), [{ label: 'Fermer', main: true }]);
     }
-    if (!inside.length) return dialog('Aucune carte dans ' + name, h('p', {}, 'Cette archive ne contient ni boardview ni schéma que Sonde sache lire, ou elle est protégée par un mot de passe.'), [{ label: 'Fermer', main: true }]);
+    if (!inside.length) return dialog('Aucune carte dans ' + name, h('p', {}, 'Cette archive ne contient ni boardview ni schéma que M9T sache lire, ou elle est protégée par un mot de passe.'), [{ label: 'Fermer', main: true }]);
     return openFiles(inside);
   }
 
@@ -202,7 +204,7 @@
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4) return openZip(bytes, file.name);
     if (PDF.test(file.name)) return addPlan(bytes, file.name);
-    if (/\.json$/i.test(file.name)) return importMeasures(bytes);
+    if (/\.json$/i.test(file.name)) return restoreAll(bytes) || importMeasures(bytes);
     // Un tableau : la place des broches d'une carte, sinon les valeurs de la carte ouverte.
     if (/\.(csv|tsv)$/i.test(file.name) && !isBoard(bytes, file.name)) return importValues(bytes);
     openBytes(bytes, file.name);
@@ -224,11 +226,11 @@
       else if (e instanceof SondeParsers.BoardError) {
         // Format inconnu : sa signature suffit pour l'étudier, sans donner la carte.
         const save = { label: 'Enregistrer le diagnostic', run: () => download(name.replace(/\.[^.]*$/, '') + ' - diagnostic.txt', '\ufeff' + e.sample, 'text/plain') };
-        dialog('Impossible d’ouvrir ' + name, h('div', {}, h('p', {}, e.message), e.sample && h('p', { class: 'quiet' }, 'Le diagnostic décrit le format du fichier, pas son contenu : il sert à l’ajouter à Sonde.')), [e.sample && save, { label: 'Fermer', main: true }].filter(Boolean));
+        dialog('Impossible d’ouvrir ' + name, h('div', {}, h('p', {}, e.message), e.sample && h('p', { class: 'quiet' }, 'Le diagnostic décrit le format du fichier, pas son contenu : il sert à l’ajouter à M9T.')), [e.sample && save, { label: 'Fermer', main: true }].filter(Boolean));
       }
       else {
         console.error(e);
-        dialog('Impossible d’ouvrir ' + name, h('p', {}, 'Le fichier est abîmé ou son format diffère de ce que Sonde connaît.'), [{ label: 'Fermer', main: true }]);
+        dialog('Impossible d’ouvrir ' + name, h('p', {}, 'Le fichier est abîmé ou son format diffère de ce que M9T connaît.'), [{ label: 'Fermer', main: true }]);
       }
       return;
     }
@@ -240,6 +242,7 @@
 
   function setBoard(board, name) {
     state.board = board;
+    SondePlan.correct(board, fixes());
     atelier.reset(true);
     state.outlinePath = new Path2D();
     for (const path of board.outline) {
@@ -260,10 +263,10 @@
     document.body.classList.remove('empty');
     $('cards').setAttribute('aria-pressed', 'false');
     $('shelf').hidden = true;
+    hideSim();
     nameBoard();
     aboutFile();
     $('sides').hidden = board.flat;
-    $('ghost').hidden = board.flat;
     const { bad } = report();
     if (bad) notice('Ce fichier contient des anomalies graves. Le rapport de vérification les détaille.', true);
     resize();
@@ -274,7 +277,8 @@
   function aboutFile() {
     const { board } = state;
     const name = board.fileName;
-    $('file-info').textContent = ($('file-name').textContent === name ? '' : name.replace(/\s+/g, ' ') + ', ') + `${board.format}, ${plural(board.parts.length, 'composant', 'composants')}, ${plural(board.nets.length, 'net', 'nets')}`
+    const at = state.data.job && state.data.job.name;
+    $('file-info').textContent = (at ? `Réparation : ${at}, ` : '') + ($('file-name').textContent === name ? '' : name.replace(/\s+/g, ' ') + ', ') + `${board.format}, ${plural(board.parts.length, 'composant', 'composants')}, ${plural(board.nets.length, 'net', 'nets')}`
       + (board.diodes ? `, ${plural(board.diodes, 'net avec sa diode de référence', 'nets avec leur diode de référence')}` : '')
       + (board.planned ? ', schéma associé' : '');
   }
@@ -284,7 +288,7 @@
     const { id, fileName } = state.board;
     const known = shelf.cards.find((c) => c.id === id) || SondeShelf.describe(fileName);
     const name = known.brand || known.edited ? known.title : fileName;
-    document.title = name + ' – Sonde';
+    document.title = name + ' – M9T';
     $('file-name').textContent = name;
     $('file-name').title = fileName;
   }
@@ -306,11 +310,16 @@
     }
     const parts = SondePlan.gather(pages, board);
     if (SondePlan.trusted(parts, board)) return { parts, rails: SondePlan.rails(pages, board) };
-    throw new SondeParsers.BoardError(pages.some((p) => p.length) ? 'Ce schéma ne nomme pas les composants de cette carte. C’est sans doute celui d’un autre modèle.' : 'Ce PDF ne contient que des images : Sonde ne peut pas en lire le texte.');
+    throw new SondeParsers.BoardError(pages.some((p) => p.length) ? 'Ce schéma ne nomme pas les composants de cette carte. C’est sans doute celui d’un autre modèle.' : 'Ce PDF ne contient que des images : M9T ne peut pas en lire le texte.');
   }
 
+  // Les corrections de l'utilisateur, posées en dernier sur la carte affichée.
+  const fixes = () => Object.fromEntries(Object.entries(state.data.parts).filter(([, d]) => d && d.fix).map(([name, d]) => [name, d.fix]));
+
   function applyPlan(board, parts, rails) {
+    SondePlan.correct(board, {});
     SondePlan.apply(board, parts);
+    if (state.board === board) SondePlan.correct(board, fixes());
     board.rails = rails || {};
     if (state.board !== board) return;
     state.report = null;
@@ -329,14 +338,31 @@
     }
   }
 
+  // Les PDF trouvés tout seuls ne remplissent pas le disque : au-delà, M9T demande le fichier.
+  const ROOM = 1e9;
+  const planBytes = async (id) => (state.sheet && state.sheet.id === id ? state.sheet.bytes : SondeShelf.pdf(id));
   // Associe un schéma à une carte rangée. Rend le nombre de composants reconnus.
-  async function attach(card, board, bytes, name, step) {
+  async function attach(card, board, bytes, name, step, auto) {
     const { parts, rails } = await readPlan(bytes, board, step);
     applyPlan(board, parts, rails);
     if (card) {
       Object.assign(card, { plan: name, planned: SondePlan.VERSION, look: snapshot(board), drawn: SondeReal.VERSION });
-      await SondeShelf.put(card, null, { parts, rails });
+      const kept = shelf.cards.reduce((n, c) => n + (c !== card && c.sheet ? c.sheet : 0), 0);
+      const keep = !auto || kept + bytes.length < ROOM;
+      try {
+        if (keep) card.sheet = bytes.length;
+        await SondeShelf.put(card, null, { parts, rails }, keep ? bytes : null);
+      } catch (e) {
+        // Plus de place pour le PDF : ce qu'il a appris est gardé quand même.
+        if (!keep) throw e;
+        delete card.sheet;
+        await SondeShelf.put(card, null, { parts, rails });
+      }
       renderShelf();
+    }
+    if (state.board === board) {
+      state.sheet = { id: board.id, bytes };
+      sheets.renew();
     }
     return board.parts.filter((p) => p.spec).length;
   }
@@ -358,7 +384,7 @@
     } catch (e) {
       $('notice').hidden = true;
       if (!(e instanceof SondeParsers.BoardError)) console.error(e);
-      fail(e instanceof SondeParsers.BoardError ? e.message : 'Ce PDF est abîmé, ou écrit d’une façon que Sonde ne connaît pas.');
+      fail(e instanceof SondeParsers.BoardError ? e.message : 'Ce PDF est abîmé, ou écrit d’une façon que M9T ne connaît pas.');
     }
   }
 
@@ -431,13 +457,13 @@
   }
 
   // Associe un schéma à des cartes rangées, sans rien afficher. Rend le nombre d'associations.
-  async function linkPlan(bytes, name, cards) {
+  async function linkPlan(bytes, name, cards, auto) {
     let done = 0;
     for (const card of cards) {
       try {
         const open = state.board && state.board.id === card.id;
         const board = open ? state.board : SondeBoard.load(await SondeShelf.bytes(card.id), card.name, keys());
-        await attach(card, board, bytes, name);
+        await attach(card, board, bytes, name, null, auto);
         done++;
       } catch (e) {
         if (!(e instanceof SondeParsers.BoardError)) console.error(e);
@@ -454,7 +480,7 @@
       console.error(e);
     }
     if (bytes) return openBytes(bytes, card.name);
-    dialog('Impossible d’ouvrir cette carte', h('p', {}, 'Son fichier n’est plus dans Sonde. Ouvre-le à nouveau depuis ton ordinateur.'), [{ label: 'Fermer', main: true }]);
+    dialog('Impossible d’ouvrir cette carte', h('p', {}, 'Son fichier n’est plus dans M9T. Ouvre-le à nouveau depuis ton ordinateur.'), [{ label: 'Fermer', main: true }]);
   }
 
   function editCard(card) {
@@ -499,8 +525,9 @@
 
   function showShelf() {
     saveNow();
+    hideSim();
     document.body.classList.add('empty');
-    document.title = 'Mes cartes – Sonde';
+    document.title = 'Mes cartes – M9T';
     $('cards').setAttribute('aria-pressed', 'true');
     renderShelf();
   }
@@ -509,14 +536,80 @@
     document.body.classList.remove('empty');
     $('cards').setAttribute('aria-pressed', 'false');
     $('shelf').hidden = true;
+    hideSim();
     nameBoard();
     resize();
     refresh();
   }
 
+  // -------------------------------------------------- la machine simulée
+
+  function hideSim() {
+    $('sim').hidden = true;
+    $('simulate').setAttribute('aria-pressed', 'false');
+  }
+  const simOpen = () => !$('sim').hidden;
+  function showSim() {
+    saveNow();
+    document.body.classList.add('empty');
+    document.title = 'Simuler une panne – M9T';
+    $('cards').setAttribute('aria-pressed', 'false');
+    $('simulate').setAttribute('aria-pressed', 'true');
+    $('shelf').hidden = true;
+    const now = state.board && cardOf(state.board);
+    simulator.show(now && now.title);
+  }
+  function leaveSim() {
+    if (state.board) return leaveShelf();
+    showShelf();
+  }
+  // La carte ouverte, telle qu'elle est rangée dans « Mes cartes ».
+  const cardOf = (board) => shelf.cards.find((c) => c.id === board.id) || null;
+
+  /* D'une piste au diagnostic sur la carte : la carte de ce modèle si elle est rangée, sinon celle
+   * que l'utilisateur ouvre. Une carte d'un autre modèle n'est jamais prise en silence. */
+  async function toBoard(machine, { fault, first }, from) {
+    const go = () => {
+      leaveShelf();
+      if (state.panel !== 'fault') atelier.open('fault');
+      const can = atelier.can();
+      if (can.includes(fault)) return atelier.choose(fault, undefined, { first, from });
+      if (can.includes('plugs') && SondeMachine.CAUSES[from.cause].kind === 'piece') {
+        atelier.choose('plugs', undefined, { from });
+        return notice('Les noms des lignes ne disent pas laquelle est la bonne prise : les voici toutes.', true);
+      }
+      return notice('Les noms des lignes de cette carte ne permettent pas de situer cette panne : choisis-en une proche dans la liste.', true);
+    };
+    const of = (card) => card && SondeMachine.fromTitle(card.title);
+    const now = state.board && cardOf(state.board);
+    if (now && (of(now) || {}).id === machine.id) return go();
+    const mine = shelf.cards.filter((c) => (of(c) || {}).id === machine.id);
+    const open = async (card) => { await openCard(card); if (state.board && cardOf(state.board) === card) go(); };
+    if (mine.length === 1) return open(mine[0]);
+    const name = `${machine.kind} ${machine.name}`;
+    if (mine.length) return dialog('Quelle carte ?', h('div', { class: 'choices' }, mine.map((c) => h('button', { type: 'button', onclick: () => { $('dialog').close(); open(c); } }, [c.title, c.number].filter(Boolean).join(', ')))), [{ label: 'Annuler' }]);
+    const unknown = state.board && !of(now); // un nom de fichier qui ne dit pas le modèle
+    dialog('Il manque la carte de ce modèle', h('div', {}, h('p', {}, `Ajoute la boardview du ${name} : M9T y placera les pointes, mesure après mesure.`), state.board && h('p', { class: 'quiet' }, unknown ? `M9T ne reconnaît pas le modèle de la carte ouverte, ${state.board.fileName}. Prends-la seulement si c’est bien celle de cette machine.` : 'La carte ouverte vient d’un autre modèle : ses mesures ne vaudraient pas pour celui-ci.')), [{ label: 'Annuler' }, unknown && { label: 'Prendre la carte ouverte', run: go }, { label: 'Ouvrir un fichier', main: true, run: () => { setTimeout(() => $('open').click()); } }].filter(Boolean));
+  }
+
+  // Copier un texte. Hors contexte sûr, le vieux chemin prend le relais.
+  async function copy(text, done) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const area = h('textarea', { value: text, class: 'away' });
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      if (!ok) return notice('Le texte n’a pas pu être copié.');
+    }
+    notice(done);
+  }
+
   function renderShelf() {
     const home = document.body.classList.contains('empty');
-    $('shelf').hidden = !home || !shelf.cards.length;
+    $('shelf').hidden = !home || !shelf.cards.length || simOpen();
     if (!home) return;
     $('shelf-back').hidden = !state.board;
     $('shelf-note').textContent = shelf.note || 'Pour en ajouter, dépose un ou plusieurs fichiers ici. Tout reste sur cet ordinateur.';
@@ -534,7 +627,7 @@
     if (!groups.length) $('shelf-list').replaceChildren(h('p', { class: 'quiet' }, 'Aucune carte ne correspond à cette recherche.'));
   }
 
-  // Les fichiers trouvés par Sonde.exe. Un fichier déjà lu ne l'est pas une deuxième fois.
+  // Les fichiers trouvés par M9T.exe. Un fichier déjà lu ne l'est pas une deuxième fois.
   async function sweep(found, read) {
     if (shelf.busy) return;
     shelf.busy = true;
@@ -579,7 +672,7 @@
       if (document.body.classList.contains('empty')) renderShelf();
       const bytes = await read(f.n);
       if (!bytes) continue;
-      const done = await linkPlan(bytes, f.name, cards);
+      const done = await linkPlan(bytes, f.name, cards, true);
       now[key] = done ? 'schema' : '';
       linked += done;
     }
@@ -604,7 +697,7 @@
     const error = h('p', { class: 'bad', role: 'alert' }, wrong ? 'La clé enregistrée ne correspond pas à ce fichier.' : '');
     dialog(xzz ? 'Clé des fichiers .pcb (XZZ)' : 'Clé des fichiers .fz', h('div', {},
       h('p', {}, xzz ? 'Dans les .pcb XZZ, les composants sont chiffrés. Entre ta clé pour les lire.' : 'Ce type de .fz est chiffré. Entre ta clé pour le lire.'),
-      h('p', { class: 'quiet' }, 'Sonde ne fournit pas de clé. La tienne est enregistrée sur cet ordinateur seulement.'),
+      h('p', { class: 'quiet' }, 'M9T ne fournit pas de clé. La tienne est enregistrée sur cet ordinateur seulement.'),
       h('label', { class: 'field' }, 'Clé', input), error),
     [
       { label: 'Annuler' },
@@ -921,7 +1014,7 @@
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    atelier.drawBoard(ctx, px);
+    atelier.drawBoard(ctx, px, seen);
     const hov = state.hover;
     if (hov) {
       ctx.beginPath();
@@ -1382,6 +1475,7 @@
   const fingers = new Map();
   let moved = 0;
   let pinch = 0;
+  let probe = null; // la pointe du multimètre tenue par son manche
   const at = (e) => {
     const b = canvas.getBoundingClientRect();
     return [e.clientX - b.left, e.clientY - b.top];
@@ -1392,6 +1486,7 @@
     canvas.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId, at(e));
     if (fingers.size === 1) moved = 0;
+    probe = state.board && fingers.size === 1 && !state.placing ? atelier.grab(at(e), matrix()) : null;
     pinch = 0;
     hideTip();
   });
@@ -1418,6 +1513,10 @@
     if (moved < 4) return;
     still();
     canvas.classList.add('dragging');
+    if (probe) {
+      const [x, y] = [now[0] + probe.dx, now[1] + probe.dy];
+      return atelier.slide(probe.tip, hit(x, y, 2), toWorld(x, y));
+    }
     const [ax, ay] = toWorld(...old);
     const [bx, by] = toWorld(...now);
     state.view.x += ax - bx;
@@ -1428,6 +1527,7 @@
     const was = fingers.delete(e.pointerId);
     pinch = 0;
     canvas.classList.remove('dragging');
+    if (probe) { probe = null; atelier.drop(); }
     if (!was || e.type !== 'pointerup' || moved >= 4 || fingers.size) return;
     if (state.placing) return placeNote(...at(e));
     const found = hit(...at(e), e.pointerType === 'touch' ? 12 : 3);
@@ -1460,6 +1560,7 @@
     $('tip').hidden = true;
   }
   function hoverAt([x, y]) {
+    canvas.classList.toggle('grip', !!atelier.grab([x, y], matrix()));
     const found = hit(x, y, 2);
     const old = state.hover;
     if ((found && found.pin) !== (old && old.pin) || (found && found.part) !== (old && old.part)) {
@@ -1537,9 +1638,13 @@
     }
     refresh();
   }
-  const toPart = (part) => select({ part });
-  // Multimètre ouvert : choisir une ligne y pose les pointes.
-  const toNet = (net) => (state.panel === 'meter' ? atelier.aim(net) : select({ net }));
+  // Multimètre ouvert : choisir une pièce ou une ligne y pose les pointes.
+  const metering = () => {
+    if (state.panel === 'meter') document.body.classList.remove('searching');
+    return state.panel === 'meter';
+  };
+  const toPart = (part) => (metering() ? atelier.onPart(part) : select({ part }));
+  const toNet = (net) => (metering() ? atelier.aim(net) : select({ net }));
   const toPin = (pin) => select({ pin, part: pin.part, net: pin.net });
   function goBack() {
     const last = state.back.pop();
@@ -1553,13 +1658,12 @@
 
   function refresh() {
     for (const b of $('sides').children) b.setAttribute('aria-pressed', String(b.dataset.side === state.view.side));
-    $('ghost').setAttribute('aria-pressed', String(state.ghost));
-    $('links').setAttribute('aria-pressed', String(state.links));
     $('dev').hidden = !state.dev;
     for (const id of ['meter', 'fault']) $(id).setAttribute('aria-pressed', String(state.panel === id));
     renderLegend();
     renderList();
     renderInspector();
+    sheets.sync();
     paint();
   }
 
@@ -1687,7 +1791,7 @@
   }
 
   const sideName = (s) => (state.board.flat ? '' : { T: 'dessus', B: 'dessous', O: 'traversant' }[s]);
-  // Ce que Sonde sait de la ligne pour juger ses mesures.
+  // Ce que M9T sait de la ligne pour juger ses mesures.
   const typeName = (net) => (net.kind === 'pwr' && net.rule === 'core' ? 'Alimentation de processeur' : kindName[net.kind]);
   const kindName = { pwr: 'Alimentation', gnd: 'Masse', sig: 'Signal', nc: 'Broches sans connexion' };
 
@@ -1734,9 +1838,14 @@
   // En une phrase : combien de pièces le schéma prouve, et combien restent à regarder.
   function lookView() {
     const { board } = state;
-    if (!board.planned) return null;
+    if (!board.planned) {
+      const small = board.parts.filter((p) => p.pins.length === 2 && 'rcl'.includes(SondeBoard.family(p)));
+      const vague = small.filter((p) => !p.auto && !(p.real && p.value));
+      if (vague.length < small.length * 0.3 || !vague.length) return null;
+      return h('p', { class: 'quiet' }, 'Sans schéma, M9T déduit le type d’une pièce de son nom, et sa taille de l’écart de ses broches. Pour les vraies valeurs et les vraies tailles, dépose le PDF du schéma qui porte le même numéro. Une pièce mal reconnue se corrige dans sa fiche.');
+    }
     const count = { like: 0, doubt: 0 };
-    for (const p of board.parts) { const why = SondePlan.proof(p); if (why === 'like') count.like++; else if (!['', 'plan', 'file'].includes(why)) count.doubt++; }
+    for (const p of board.parts) { const why = SondePlan.proof(p); if (why === 'like') count.like++; else if (!['', 'plan', 'file', 'fix'].includes(why)) count.doubt++; }
     const read = board.parts.filter((p) => p.spec && p.spec.page).length;
     return h('p', { class: 'quiet' }, `Schéma : ${plural(read, 'composant lu', 'composants lus')} sur ${board.parts.length.toLocaleString('fr')}`
       + (count.like ? `, ${plural(count.like, 'taille déduite', 'tailles déduites')} de pièces identiques` : '')
@@ -1773,7 +1882,7 @@
     ];
   }
 
-  // Mode développeur : ce que Sonde a lu, et ce qu'elle en a fait.
+  // Mode développeur : ce que M9T a lu, et ce qu'elle en a fait.
   function devView(part, pin) {
     const { board } = state;
     const f = (v) => (Number.isFinite(v) ? String(Math.round(v * 1000) / 1000) : '–');
@@ -1818,9 +1927,10 @@
     const count = new Map();
     for (const p of state.board.parts) count.set(SondeBoard.family(p), (count.get(SondeBoard.family(p)) || 0) + 1);
     const check = (label, on, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => { set(e.target.checked); state.hover = null; paint(); } }), label);
+    const ghost = check('Voir ses composants en transparence', state.ghost, (on) => { state.ghost = on; renderLegend(); });
     box.replaceChildren(...[
       h('h3', {}, 'Aspect'),
-      ...[[true, 'Réaliste, comme une photo'], [false, 'Schéma en couleurs']].map(([on, label]) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'aspect', checked: state.real === on, onchange: () => setReal(on) }), label)),
+      ...[[true, 'Réaliste, comme une photo'], [false, 'Dessin en couleurs']].map(([on, label]) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'aspect', checked: state.real === on, onchange: () => setReal(on) }), label)),
       h('p', { class: 'quiet' }, 'Positions, tailles et pistes viennent du fichier. Matières et couleurs sont déduites du type de composant.'),
       h('h3', {}, 'Composants'),
       ...Object.entries(SondeBoard.FAMILIES).filter(([k]) => count.get(k)).map(([k, [label]]) => check(`${label} (${count.get(k).toLocaleString('fr')})`, !state.hidden.has(k), (on) => { state.hidden[on ? 'delete' : 'add'](k); })),
@@ -1828,8 +1938,10 @@
       check('Noms des composants', state.marks.names, (on) => { state.marks.names = on; }),
       state.board.pins.some((p) => !p.part) && check('Points de test', state.marks.tests, (on) => { state.marks.tests = on; }),
       state.board.nets.some((n) => n.vias.length) && check('Vias', state.marks.vias, (on) => { state.marks.vias = on; }),
+      check('Liaisons de la ligne choisie, en pointillé', state.links, (on) => { state.links = on; renderLegend(); }),
       !state.board.flat && h('h3', {}, 'Autre face'),
-      !state.board.flat && h('label', { class: 'field' }, 'Transparence', h('input', { type: 'range', min: 10, max: 100, value: Math.round(state.opacity * 100), oninput: (e) => { state.opacity = e.target.value / 100; state.ghost = true; $('ghost').setAttribute('aria-pressed', 'true'); renderLegend(); paint(); } })),
+      !state.board.flat && ghost,
+      !state.board.flat && h('label', { class: 'field' }, 'Transparence', h('input', { type: 'range', min: 10, max: 100, value: Math.round(state.opacity * 100), oninput: (e) => { state.opacity = e.target.value / 100; state.ghost = true; ghost.firstChild.checked = true; renderLegend(); paint(); } })),
     ].filter(Boolean));
     box.hidden = false;
   }
@@ -1848,6 +1960,7 @@
       b.guessed && h('label', { class: 'field' }, 'Format inconnu : unité à changer si les dimensions sont fausses',
         h('select', { onchange: (e) => relayout({ unit: e.target.value }) }, SondeGuess.UNITS.map((u) => h('option', { value: u.name, selected: u.name === b.guessed }, u.name)))),
       h('p', {}, 'Clique sur une broche pour voir où va sa ligne, ou sur un composant pour voir ses broches.'),
+      jobView(),
       h('h3', {}, 'Vérification du fichier'),
       (() => { const [text, cls] = verdictOf(report()); return h('p', { class: 'verdict ' + cls }, text); })(),
       lookView(),
@@ -1856,7 +1969,7 @@
       fold('Couleurs des broches',
       h('ul', { class: 'legend' }, [[INK.pwr, 'Alimentation'], [INK.sig, 'Signal'], [INK.gnd, 'Masse'], [INK.nc, 'Non connectée'], [INK.lead, 'Ligne choisie'], [INK.fault, 'Mesure en écart (cercle)']].map(([c, text]) => h('li', {}, h('i', { style: 'background:' + c }), text))),
       ), fold('Raccourcis',
-      h('dl', { class: 'keys' }, [['F', 'chercher'], ['Espace', 'changer de face'], ['R', 'pivoter'], ['0', 'voir toute la carte'], ['V', 'vue réaliste ou schéma'], ['M', 'multimètre'], ['P', 'diagnostic'], ['Échap', 'tout désélectionner'], ['Retour arrière', 'sélection et vue précédentes'], ['D', 'mode développeur']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+      h('dl', { class: 'keys' }, [['F', 'chercher'], ['Espace', 'changer de face'], ['R', 'pivoter'], ['0', 'voir toute la carte'], ['V', 'vue réaliste ou dessin'], ['S', 'schéma PDF'], ['M', 'multimètre'], ['P', 'diagnostic'], ['Échap', 'tout désélectionner'], ['Retour arrière', 'sélection et vue précédentes'], ['D', 'mode développeur']].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
       ), fold('Fichiers chiffrés',
       h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: () => askKey('xzz', false) }, 'Clé .pcb'), h('button', { type: 'button', onclick: () => askKey('fz', false) }, 'Clé .fz')),
       ), fold('Réglages avancés',
@@ -1865,6 +1978,123 @@
         h('button', { type: 'button', 'aria-pressed': String(state.dev), onclick: toggleDev }, 'Mode développeur')),
       ),
     ].filter(Boolean);
+  }
+
+  // ------------------------------------------------- la réparation en cours
+
+  const F = SondeFolder;
+  const dateOf = (d) => (d ? new Date(d + 'T12:00').toLocaleDateString('fr-FR') : '');
+  const jobName = (j) => (j && j.name) || 'Sans nom';
+  // Après un changement de réparation, tout ce qui dépend des mesures se refait.
+  function renewed(text) {
+    atelier.reset(true);
+    reflag();
+    save();
+    aboutFile();
+    refresh();
+    if (text) notice(text);
+  }
+  function jobView() {
+    const { data } = state;
+    const job = data.job || {};
+    const n = F.measured(F.taken(data).nets);
+    const set = (key) => (e) => { F.job(data, new Date())[key] = e.target.value; save(); aboutFile(); };
+    const past = data.jobs || [];
+    const open = h('details', { class: 'fold', open: state.pastOpen, ontoggle: (e) => { state.pastOpen = e.target.open; } }, h('summary', {}, `Réparations précédentes (${past.length})`),
+      [...past].reverse().map((j) => h('div', { class: 'job' }, h('p', {}, h('b', {}, jobName(j)), ' ', h('span', { class: 'quiet' }, [dateOf(j.date), plural(F.measured(j.nets), 'mesure', 'mesures')].filter(Boolean).join(', '))),
+        j.note && h('p', { class: 'quiet' }, j.note),
+        h('div', { class: 'top-row' },
+          h('button', { type: 'button', class: 'mini', onclick: () => { F.resume(data, j.id, new Date()); renewed(`Réparation « ${jobName(j)} » reprise.`); } }, 'Reprendre'),
+          F.measured(j.nets) > 0 && h('button', { type: 'button', class: 'mini', title: 'Ses mesures deviennent les valeurs attendues sur ce modèle', onclick: () => useAsReference(j) }, 'Prendre comme référence'),
+          h('button', { type: 'button', class: 'mini', onclick: () => dropJob(j) }, 'Supprimer')))));
+    return h('div', { class: 'jobs' }, h('h3', {}, 'Réparation en cours'),
+      h('label', { class: 'field' }, 'Client ou numéro', h('input', { value: job.name || '', autocomplete: 'off', spellcheck: false, oninput: set('name') })),
+      h('label', { class: 'field' }, 'Ce qui a été fait', h('textarea', { rows: 2, value: job.note || '', oninput: set('note') })),
+      h('p', { class: 'quiet' }, n ? `${plural(n, 'mesure relevée', 'mesures relevées')} sur cette machine.` : 'Aucune mesure sur cette machine pour l’instant.'),
+      h('div', { class: 'top-row' },
+        h('button', { type: 'button', title: 'Range les mesures de cette machine et repart de zéro. Références, valeurs et notes restent.', onclick: () => {
+          const was = F.busy(data) ? jobName(data.job) : '';
+          F.start(data, new Date());
+          renewed(was ? `« ${was} » est rangée. Tu repars de zéro.` : '');
+        } }, 'Nouvelle machine'),
+        h('button', { type: 'button', onclick: saveSheet }, 'Enregistrer la fiche')),
+      past.length > 0 && open);
+  }
+  function useAsReference(j) {
+    dialog('Prendre ces mesures comme référence', h('p', {}, `Les mesures de « ${jobName(j)} » deviendront les valeurs attendues sur ce modèle, et remplaceront les références des mêmes lignes. À faire seulement si cette machine marche.`), [
+      { label: 'Annuler' },
+      { label: 'Prendre comme référence', main: true, run: () => { renewed(plural(F.reference(state.data, j.id), 'référence enregistrée', 'références enregistrées') + '.'); } },
+    ]);
+  }
+  function dropJob(j) {
+    dialog('Supprimer cette réparation', h('p', {}, `« ${jobName(j)} » et ses ${plural(F.measured(j.nets), 'mesure', 'mesures')} seront effacées pour de bon.`), [
+      { label: 'Annuler', main: true },
+      { label: 'Supprimer', run: () => { F.drop(state.data, j.id); renewed('Réparation supprimée.'); } },
+    ]);
+  }
+
+  // La fiche : une page seule, à imprimer ou à envoyer, avec la vue affichée.
+  function saveSheet() {
+    const { board, data } = state;
+    const known = cardOf(board) || SondeShelf.describe(board.fileName);
+    const rows = [];
+    for (const [name, m] of Object.entries(F.taken(data).nets)) {
+      const net = findNet(name);
+      if (!net) continue;
+      for (const mode of Object.keys(m)) {
+        const e = entryOf(net, mode);
+        const say = (v) => (v ? showValue(readValue(v, mode), mode) || v : '');
+        rows.push([name, MODES[mode].label, say(e.m), say(e.r), judge(e, mode, net.rule).text]);
+      }
+    }
+    const notes = [...Object.entries(data.parts), ...Object.entries(data.nets)].filter(([, d]) => d.note).map(([name, d]) => [name, d.note]).concat((data.spots || []).map((s) => ['Sur la carte', s.text]));
+    const { symptom, end } = atelier.summary();
+    const job = data.job || {};
+    const html = F.sheet({
+      name: job.name, note: job.note, date: dateOf(job.date) || new Date().toLocaleDateString('fr-FR'), title: known.title || board.fileName, board: [known.number, board.fileName].filter((x, i, a) => x && a.indexOf(x) === i).join(', '),
+      symptom, end, rows, notes, image: canvas.toDataURL('image/jpeg', 0.88),
+    });
+    download('Fiche - ' + [job.name, known.title || baseName()].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|]+/g, ' ').replace(/ +/g, ' ') + '.html', html, 'text/html');
+    notice('Fiche enregistrée. Ouvre-la pour l’imprimer ou l’envoyer.');
+  }
+
+  // -------------------------------------------------- la sauvegarde complète
+
+  function backupAll() {
+    saveNow();
+    const boards = {};
+    for (const id of store.boards()) { const d = F.readData(store.get('carte:' + id)); if (d) boards[id] = d; }
+    const now = new Date();
+    download(`M9T - sauvegarde ${F.day(now)}.json`, JSON.stringify(F.pack(boards, store.get('cas') || [], now)), 'application/json');
+    notice(`Sauvegarde de ${plural(Object.keys(boards).length, 'carte', 'cartes')}. Elle ne contient ni les boardviews, ni les schémas, ni tes clés.`, true);
+  }
+  // Rend vrai si le fichier était bien une sauvegarde.
+  function restoreAll(bytes) {
+    let saved = null;
+    try {
+      saved = F.unpack(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch (e) { /* un autre genre de fichier */ }
+    if (!saved) return false;
+    const ids = Object.keys(saved.boards);
+    dialog('Reprendre cette sauvegarde', h('div', {}, h('p', {}, `Elle date du ${dateOf(saved.date) || '?'} et contient les mesures de ${plural(ids.length, 'carte', 'cartes')}${saved.cases.length ? ` et ${plural(saved.cases.length, 'réparation gardée', 'réparations gardées')} de la machine simulée` : ''}.`), h('p', {}, 'Ce qui est déjà ici n’est pas remplacé : ce qui diffère s’ajoute aux réparations précédentes.')), [
+      { label: 'Annuler' },
+      {
+        label: 'Reprendre', main: true,
+        run: () => {
+          saveNow();
+          const now = new Date();
+          let bad = 0;
+          for (const id of ids) if (!store.set('carte:' + id, F.merge(store.get('carte:' + id), saved.boards[id], now))) bad++;
+          const mine = store.get('cas') || [];
+          const known = new Set(mine.map((c) => JSON.stringify(c)));
+          if (!store.set('cas', [...mine, ...saved.cases.filter((c) => !known.has(JSON.stringify(c)))])) bad++;
+          if (state.board && ids.includes(state.board.id)) { state.data = store.get('carte:' + state.board.id); SondePlan.correct(state.board, fixes()); state.report = null; renewed(); }
+          if (simOpen()) simulator.render();
+          notice(bad ? 'La mémoire de M9T est pleine : tout n’a pas pu être repris.' : 'Sauvegarde reprise. Ouvre une carte pour retrouver ses mesures.', true);
+        },
+      },
+    ]);
+    return true;
   }
   // Rubrique repliée : utile de temps en temps, pas à chaque regard.
   const fold = (title, ...inside) => h('details', { class: 'fold' }, h('summary', {}, title), inside);
@@ -1891,17 +2121,67 @@
   // D'où vient l'aspect d'une pièce, pour savoir s'il faut la vérifier.
   function proofText(part) {
     const spec = part.spec || {};
-    const page = spec.page ? `Page ${spec.page} du schéma. ` : '';
     const why = SondePlan.proof(part);
-    if (why === 'like') return page + `Taille déduite de ${spec.like.toLocaleString('fr')} pièces de même empreinte.`;
-    if (why === 'plan') return page + 'Taille donnée par le schéma.';
-    return (page + (['', 'file'].includes(why) ? '' : 'À vérifier : ' + why + '.')).trim();
+    if (why === 'fix') return 'Corrigée par toi.';
+    if (why === 'like') return `Taille déduite de ${spec.like.toLocaleString('fr')} pièces de même empreinte.`;
+    if (why === 'plan') return 'Taille donnée par le schéma.';
+    return ['', 'file'].includes(why) ? '' : 'À vérifier : ' + why + '.';
+  }
+
+  // Une pièce mal reconnue se corrige ici, seule ou avec ses semblables. Dessin, multimètre et
+  // diagnostic suivent aussitôt.
+  const KINDS = { r: 'Résistance', c: 'Condensateur', l: 'Bobine ou ferrite', d: 'Diode', q: 'Transistor', u: 'Puce', j: 'Connecteur', y: 'Quartz', x: 'Autre' };
+  function setFix(list, fix) {
+    for (const p of list) {
+      const d = state.data.parts[p.name] || (state.data.parts[p.name] = {});
+      if (fix) d.fix = fix; else delete d.fix;
+      if (!Object.keys(d).length) delete state.data.parts[p.name];
+    }
+    SondePlan.correct(state.board, fixes());
+    state.report = null;
+    thumb.key = '';
+    atelier.reset();
+    save();
+    refresh();
+  }
+  function fixView(part) {
+    const auto = part.auto || { family: SondeBoard.family(part), absent: part.absent };
+    const like = SondePlan.twins(state.board, part);
+    const mm = (v) => (v / 39.37).toLocaleString('fr', { maximumFractionDigits: 2, useGrouping: false });
+    const kind = h('select', {}, Object.entries(KINDS).map(([k, name]) => h('option', { value: k, selected: k === SondeBoard.family(part) }, name)));
+    const [long, wide] = SondePlan.dims(part).map((v) => h('input', { value: mm(v), inputmode: 'decimal' }));
+    const fitted = h('input', { type: 'checkbox', checked: !part.absent });
+    const all = h('input', { type: 'checkbox' });
+    const size = SondePlan.sizable(part);
+    const apply = () => {
+      const fix = {};
+      if (kind.value !== auto.family) fix.kind = kind.value;
+      if (fitted.checked === !!auto.absent) fix.fit = fitted.checked ? 'oui' : 'non';
+      const typed = [long, wide].map((i) => i.value.trim());
+      if (size && typed.join() !== SondePlan.dims(part, true).map(mm).join()) {
+        const read = SondePlan.readFix({ size: typed.map((v) => parseFloat(v.replace(',', '.')) * 39.37) });
+        if (!read) return notice('La longueur et la largeur s’écrivent en millimètres, entre 0,2 et 100. Par exemple : 1,6 et 0,8.');
+        fix.size = read.size;
+      }
+      const list = [part].concat(all.checked ? like : []);
+      setFix(list, SondePlan.readFix(fix));
+      return notice(SondePlan.readFix(fix) ? (list.length > 1 ? `${plural(list.length, 'pièce corrigée', 'pièces corrigées')}.` : `${part.name} est corrigé.`) : `${part.name} : rien à changer.`);
+    };
+    const doubt = !['', 'plan', 'like', 'file', 'fix'].includes(SondePlan.proof(part));
+    return h('details', { class: 'fold fix', open: doubt && state.board.planned }, h('summary', {}, 'Corriger cette pièce'),
+      h('label', { class: 'field' }, 'Type', kind),
+      size && h('div', { class: 'pair' }, h('label', { class: 'field' }, 'Longueur (mm)', long), h('label', { class: 'field' }, 'Largeur (mm)', wide)),
+      h('label', { class: 'check' }, fitted, 'Montée sur ma carte'),
+      like.length > 0 && h('label', { class: 'check' }, all, `Faire pareil pour ${plural(like.length, 'pièce identique', 'pièces identiques')}`),
+      h('div', { class: 'top-row' }, h('button', { type: 'button', onclick: apply }, 'Appliquer'),
+        part.auto && h('button', { type: 'button', onclick: () => { setFix([part].concat(all.checked ? like : []), null); } }, 'Annuler la correction')));
   }
 
   function partView(part) {
     const diodes = part.pins.some((p) => p.diode);
     const spec = part.spec || {};
-    const about = [part.pkg || part.desc || spec.box, spec.type, plural(part.pins.length, 'broche', 'broches'), sideName(part.side)].filter(Boolean).join(', ');
+    const kind = KINDS[SondeBoard.family(part)];
+    const about = [kind !== KINDS.x && kind, part.pkg || part.desc || spec.box, spec.type, plural(part.pins.length, 'broche', 'broches'), sideName(part.side)].filter(Boolean).join(', ');
     const rows = part.pins.map((p) => {
       const v = state.flagged.get(p.net);
       return h('tr', {}, h('td', {}, link(p.num || '#' + p.order, () => toPin(p))),
@@ -1911,11 +2191,13 @@
     return [
       h('h2', {}, part.name),
       h('p', { class: 'quiet' }, about),
-      part.absent && h('p', {}, `Non montée d’après ${part.unfit ? 'le fichier de la carte' : 'le schéma'} : son emplacement reste vide.`),
-      state.board.planned && proofText(part) && h('p', { class: 'quiet' }, proofText(part)),
+      part.absent && h('p', {}, `Non montée d’après ${part.auto && !part.auto.absent ? 'toi' : part.unfit ? 'le fichier de la carte' : 'le schéma'} : son emplacement reste vide.`),
+      (state.board.planned || part.auto) && proofText(part) && h('p', { class: 'quiet' }, proofText(part)),
+      sheets.links('part', part),
       spec.option && !part.absent && h('p', { class: 'quiet' }, 'Montée selon la version de la carte : ' + spec.option + '.'),
       h('label', { class: 'field' }, 'Valeur', h('input', { value: valueOf(part), placeholder: 'Absente du fichier, à compléter', onchange: (e) => { const t = e.target.value.trim(); edit('parts', part.name, (d) => { d.value = t === part.value ? '' : t; }); renderList(); } })),
       h('label', { class: 'field' }, 'Note', h('textarea', { rows: 2, value: partData(part).note || '', oninput: (e) => edit('parts', part.name, (d) => { d.note = e.target.value; }) })),
+      fixView(part),
       h('h3', {}, 'Broches'),
       ...table([{ text: 'Broche', width: '62px' }, { text: 'Net' }, diodes && { text: 'Diode réf.', num: true, width: '70px' }].filter(Boolean), rows, 150),
       part.pins.every((p) => !p.num) && h('p', { class: 'quiet' }, 'Ce format ne donne pas les numéros de broche : # indique l’ordre dans le fichier.'),
@@ -1953,7 +2235,7 @@
       net.kind === 'nc' && h('p', {}, 'Ces broches ne sont pas reliées entre elles.'),
       net.like && h('p', { class: 'quiet' }, 'Mesures jugées comme ', link(net.like.net.name, () => toNet(net.like.net)), `, de l’autre côté de ${net.like.part.name}.`),
       net.about && h('p', {}, net.about));
-    if (net.kind !== 'nc') out.push(meter(net), h('label', { class: 'field' }, 'Note', h('textarea', { rows: 2, value: netData(net).note || '', oninput: (e) => { edit('nets', net.name, (d) => { d.note = e.target.value; }); if (state.tab === 'measures') renderList(); } })));
+    if (net.kind !== 'nc') out.push(sheets.links('net', net), meter(net), h('label', { class: 'field' }, 'Note', h('textarea', { rows: 2, value: netData(net).note || '', oninput: (e) => { edit('nets', net.name, (d) => { d.note = e.target.value; }); if (state.tab === 'measures') renderList(); } })));
     if (tests.length) {
       out.push(h('h3', {}, 'Où poser la pointe'), h('div', {}, tests.slice(0, 12).flatMap((p, i) => [i ? ', ' : '', link((p.part ? p.part.name + ' ' + (p.num || '#' + p.order) : p.name || p.num || 'Point ' + (i + 1)) + (sideName(p.side) ? ` (${sideName(p.side)})` : ''), () => toPin(p))])));
     }
@@ -2042,7 +2324,7 @@
     try {
       data = JSON.parse(new TextDecoder().decode(bytes));
     } catch (e) { /* traité juste après */ }
-    if (!data || data.app !== 'sonde' || typeof data.nets !== 'object') return notice('Ce fichier ne contient pas de mesures exportées par Sonde.');
+    if (!data || data.app !== 'sonde' || typeof data.nets !== 'object') return notice('Ce fichier ne contient pas de mesures exportées par M9T.');
     const text = (v) => (typeof v === 'string' ? v.slice(0, 2000) : '');
     const merge = (asReference) => {
       let n = 0;
@@ -2060,7 +2342,7 @@
       }
       if (!asReference) {
         for (const [name, src] of Object.entries(data.parts || {})) {
-          if (src && typeof src === 'object' && state.board.partByName.has(name)) state.data.parts[name] = { value: text(src.value), note: text(src.note) };
+          if (src && typeof src === 'object' && state.board.partByName.has(name)) state.data.parts[name] = Object.assign({ value: text(src.value), note: text(src.note) }, SondePlan.readFix(src.fix) && { fix: SondePlan.readFix(src.fix) });
         }
       }
       reflag();
@@ -2114,10 +2396,23 @@
   }
 
   // Le multimètre et le diagnostic empruntent à la page ce dont ils ont besoin.
-  const atelier = SondeAtelier({ state, h, $, plural, show, toScreen, refresh, save, edit, entryOf, valueOf, notice, pick, onSide, link, seeNet: (net) => select({ net }) });
+  const onBoard = ([x, y]) => {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const on = ctx.isPointInPath(state.outlinePath, x, y, 'evenodd');
+    ctx.restore();
+    return on;
+  };
+  const atelier = SondeAtelier({ state, h, $, store, plural, show, toScreen, paint, flip: () => flip(), toMachine: () => showSim(), refresh, save, edit, entryOf, valueOf, notice, pick, onSide, link, onBoard, seeNet: (net) => select({ net }) });
 
-  $('cards').onclick = () => (document.body.classList.contains('empty') ? leaveShelf() : showShelf());
+  const sheets = SondeSheets({ state, h, $, store, notice, pick, openFile, link, refresh, select, findNet, planBytes });
+
+  const simulator = SondeSimulator({ state, h, $, store, notice, copy, toBoard, found: (cause) => atelier.found(cause), leave: leaveSim });
+  $('cards').onclick = () => (document.body.classList.contains('empty') && !simOpen() ? leaveShelf() : showShelf());
+  $('simulate').onclick = $('simulate2').onclick = () => (simOpen() ? leaveSim() : showSim());
   $('shelf-back').onclick = leaveShelf;
+  $('backup').onclick = backupAll;
+  $('restore').onclick = $('restore2').onclick = () => pick('.json', openFile);
   $('shelf-search').oninput = renderShelf;
   $('open').onclick = $('open2').onclick = () => pick('', openFiles, true);
   $('sides').onclick = (e) => e.target.dataset.side && flip(e.target.dataset.side);
@@ -2129,8 +2424,7 @@
   $('meter').onclick = () => atelier.open('meter');
   $('fault').onclick = () => atelier.open('fault');
   canvas.addEventListener('pointerdown', () => { $('display').hidden = true; });
-  $('ghost').onclick = () => { state.ghost = !state.ghost; refresh(); };
-  $('links').onclick = () => { state.links = !state.links; refresh(); };
+  $('sheets').onclick = () => sheets.toggle();
   $('tabs').onclick = (e) => e.target.dataset.tab && setTab(e.target.dataset.tab);
   $('search').oninput = () => {
     state.limit = 300;
@@ -2154,7 +2448,7 @@
     const typing = /^(INPUT|TEXTAREA)$/.test(e.target.tagName);
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
-      $('search').select();
+      $('find').onclick();
       return;
     }
     if (e.key === 'Escape') {
@@ -2175,11 +2469,12 @@
     if (pan && !$('lists').contains(e.target) && !$('inspector').contains(e.target)) {
       const [x, y] = toWorld(width / 2 + pan[0] * 80, height / 2 + pan[1] * 80);
       go({ x, y, scale: state.view.scale });
-    } else if (e.key === 'f' || e.key === 'F' || e.key === '/') $('search').select();
+    } else if (e.key === 'f' || e.key === 'F' || e.key === '/') $('find').onclick();
     else if (e.key === ' ') flip();
     else if (e.key === 'r' || e.key === 'R') rotate();
     else if (e.key === 'v' || e.key === 'V') setReal(!state.real);
     else if (e.key === 'd' || e.key === 'D') toggleDev();
+    else if (e.key === 's' || e.key === 'S') sheets.toggle();
     else if (e.key === 'm' || e.key === 'M') atelier.open('meter');
     else if (e.key === 'p' || e.key === 'P') atelier.open('fault');
     else if (e.key === '0') fit();
@@ -2201,7 +2496,7 @@
     if (e.dataTransfer.files[0]) openFiles(e.dataTransfer.files);
   });
 
-  // Dans Sonde.exe, la fenêtre transmet les fichiers déposés sur l'icône du programme, et la
+  // Dans M9T.exe et M9T.app, la fenêtre transmet les fichiers déposés sur l'icône du programme, et la
   // liste des cartes trouvées sur le PC. La page ne peut demander que les fichiers de cette liste.
   const host = window.chrome && window.chrome.webview;
   const unpack = (data) => {
@@ -2211,6 +2506,33 @@
     return out;
   };
   const awaited = new Map();
+
+  // ------------------------------------------------------- mise à jour
+
+  // La page ne peut pas se connecter : c'est la fenêtre du programme qui va sur GitHub, et
+  // seulement quand on appuie sur le bouton.
+  const LATEST = 'https://github.com/Merlin-OS/M9T/releases/latest';
+  const busyUpdate = (on) => { $('update').disabled = on; };
+  function onUpdate(m) {
+    busyUpdate(false);
+    if (m.maj === 'derniere') return notice(`Tu as déjà la dernière version, M9T ${m.version}.`, true);
+    if (m.maj === 'nouvelle') {
+      return dialog(`M9T ${m.version} est disponible`, h('div', {}, h('p', {}, `Tu as la version ${m.actuelle}. M9T prend la nouvelle sur son dépôt GitHub, vérifie le fichier, se remplace, puis redémarre.`), h('p', { class: 'quiet' }, 'Tes cartes, tes mesures et tes notes restent.')), [
+        { label: 'Plus tard' },
+        { label: 'Installer et redémarrer', main: true, run: () => { busyUpdate(true); saveNow(); notice(`Téléchargement de M9T ${m.version}…`, true); host.postMessage('sonde:installer'); } },
+      ]);
+    }
+    return dialog('Mise à jour impossible', h('p', {}, m.texte), [{ label: 'Fermer', main: true }]);
+  }
+  $('update').onclick = () => {
+    if (host) {
+      busyUpdate(true);
+      notice('Recherche d’une nouvelle version sur GitHub…', true);
+      return host.postMessage('sonde:maj');
+    }
+    return dialog('Mettre à jour M9T', h('div', {}, h('p', {}, 'Cette page est ouverte dans un navigateur : elle ne peut pas se remplacer elle-même. ', h('a', { href: LATEST, target: '_blank', rel: 'noopener noreferrer' }, 'Ouvre la dernière version sur GitHub'), ' et télécharge-la à la place de celle-ci.'), h('p', { class: 'quiet' }, 'L’application pour Windows ou pour Mac se met à jour toute seule avec ce bouton.')), [{ label: 'Fermer', main: true }]);
+  };
+
   if (host) {
     host.addEventListener('message', ({ data }) => {
       if (Array.isArray(data)) openFiles(data.map((f) => new File([unpack(f.data)], f.name)));
@@ -2219,13 +2541,18 @@
           awaited.set(n, ok);
           host.postMessage('sonde:lire:' + n);
         }))).catch((e) => console.error(e));
+      } else if (data.maj) {
+        onUpdate(data);
       } else if (awaited.has(data.n)) {
         awaited.get(data.n)(data.data === null ? null : unpack(data.data));
         awaited.delete(data.n);
       }
     });
     $('shelf-auto-line').hidden = false;
-    $('shelf-auto').checked = store.get('chercher') !== false;
+    // Sur un Mac, lire ces dossiers demande trois autorisations : M9T attend qu'on le lui dise.
+    const search = () => { const said = store.get('chercher'); return host.mac ? said === true : said !== false; };
+    $('shelf-auto').checked = search();
+    if (host.mac) $('shelf-again').textContent = 'Chercher sur ce Mac';
     $('shelf-auto').onchange = (e) => {
       store.set('chercher', e.target.checked);
     };
@@ -2234,18 +2561,18 @@
   }
   const ready = SondeShelf.list().then((cards) => {
     const early = new Set(shelf.cards.map((c) => c.id));
-    // Une version plus récente de Sonde peut connaître un modèle de plus ; ce qui est rangé à la main reste.
+    // Une version plus récente de M9T peut connaître un modèle de plus ; ce qui est rangé à la main reste.
     for (const c of cards) if (!c.edited) Object.assign(c, SondeShelf.describe(c.name));
     shelf.cards.push(...cards.filter((c) => !early.has(c.id)));
     if (state.board) nameBoard();
   }).catch((e) => console.error(e)).then(() => {
-    if (!state.board) $('cards').setAttribute('aria-pressed', 'true');
+    if (!state.board && !simOpen()) $('cards').setAttribute('aria-pressed', 'true');
     renderShelf();
   });
   if (host) {
     ready.then(() => {
       host.postMessage('sonde:pret');
-      if (store.get('chercher') !== false) host.postMessage('sonde:chercher');
+      if ($('shelf-auto').checked) host.postMessage('sonde:chercher');
     });
   }
   state.real = store.get('aspect') !== 'plan';

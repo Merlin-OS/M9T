@@ -14,7 +14,7 @@ var SondeCheck = (function () {
 
   // Ce que les lecteurs notent en ouvrant le fichier.
   const NOTES = {
-    'pin-coord': ['bad', 'Broches à la position illisible', 'Elles ne sont pas affichées : Sonde ne place jamais un point au hasard.'],
+    'pin-coord': ['bad', 'Broches à la position illisible', 'Elles ne sont pas affichées : M9T ne place jamais un point au hasard.'],
     'nail-coord': ['bad', 'Points de test à la position illisible', 'Ils ne sont pas affichés.'],
     'outline-coord': ['warn', 'Morceaux de contour illisibles', 'Ils manquent sur le dessin.'],
     'trace-coord': ['warn', 'Morceaux de piste illisibles', 'Ils manquent sur le dessin.'],
@@ -25,31 +25,31 @@ var SondeCheck = (function () {
     'shape-unknown': ['warn', 'Composants sans empreinte', 'Le fichier les nomme sans donner leurs broches.'],
     'nail-conflict': ['warn', 'Points de test posés sur une autre ligne', 'Le point de test et la broche au même endroit n’ont pas le même nom de ligne. Vérifie au multimètre.'],
     'no-copper': ['info', 'Ouvertures sans cuivre, retirées', 'Ce sont des ouvertures dans la pâte à souder, pas des broches : on ne peut rien y mesurer.'],
-    'pad-filler': ['info', 'Tailles de pastilles factices', 'Le fichier écrit la même taille partout. Sonde les estime d’après l’écart entre les broches.'],
+    'pad-filler': ['info', 'Tailles de pastilles factices', 'Le fichier écrit la même taille partout. M9T les estime d’après l’écart entre les broches.'],
     'pad-shape': ['info', 'Pastilles à la forme incohérente', 'Leur forme empiète sur la voisine. Elles sont dessinées rondes, à leur place exacte.'],
     pour: ['info', 'Bords de zones de cuivre', 'Ils ne sont pas dessinés comme des pistes.'],
     mirrored: ['info', 'Carte enregistrée en miroir, remise à l’endroit', 'Presque toutes les puces étaient numérotées à l’envers. Le bouton « Retourner en miroir » annule ce choix.'],
     'bottom-straight': ['info', 'Dessous déjà vu à travers la carte', 'Ce fichier n’écrit pas le dessous comme les autres. Les vias le prouvent.'],
     'axis-found': ['info', 'Hauteur de carte absente, retrouvée grâce aux vias', 'Elle sert à superposer les deux faces.'],
     'axis-guess': ['warn', 'Hauteur de carte absente', 'Le dessous est peut-être décalé par rapport au dessus.'],
-    'arc-found': ['info', 'Arrondis du contour retrouvés', 'Le fichier les écrit comme de simples traits partant du centre. Sonde retrouve l’arc grâce au rayon, et le contour se ferme exactement.'],
+    'arc-found': ['info', 'Arrondis du contour retrouvés', 'Le fichier les écrit comme de simples traits partant du centre. M9T retrouve l’arc grâce au rayon, et le contour se ferme exactement.'],
     recentred: ['warn', 'Composants décalés dans le fichier, recalés sur leurs pistes', 'Le fichier donne la position de leur centre, mais les dessine à partir de leur première broche. Leurs pistes montrent la vraie place, à 1 mil près.'],
-    'pads-version': ['warn', 'Version du format jamais essayée', 'Sonde a été vérifié avec une autre version des .pcb PADS. Contrôle quelques composants avant de t’y fier.'],
+    'pads-version': ['warn', 'Version du format jamais essayée', 'M9T a été vérifié avec une autre version des .pcb PADS. Contrôle quelques composants avant de t’y fier.'],
     'pad-code': ['info', 'Pastilles d’une forme inconnue', 'Leur position est exacte, leur taille est estimée.'],
-    'box-text': ['info', 'Cadres élargis par du texte, resserrés', 'Le fichier compte le texte imprimé dans la taille des composants. Sonde recentre le cadre sur les broches.'],
+    'box-text': ['info', 'Cadres élargis par du texte, resserrés', 'Le fichier compte le texte imprimé dans la taille des composants. M9T recentre le cadre sur les broches.'],
     'part-box': ['bad', 'Broches hors de l’encombrement de leur composant', 'Le fichier dit où s’arrête chaque composant, et ces broches en sortent. Leur position est douteuse.'],
     'net-empty': ['warn', 'Lignes sans aucune broche', 'Le fichier les nomme sans rien y relier.'],
     'net-twice': ['bad', 'Une même ligne porte deux noms', 'Le premier nom est gardé.'],
     'net-short': ['warn', 'Lignes au nombre de liaisons inattendu', 'Le fichier annonce un autre nombre de liaisons que celui qu’il contient.'],
     'net-unnamed': ['info', 'Lignes sans nom', 'Le fichier relie ces broches entre elles sans nommer la ligne.'],
     'outline-lines': ['info', 'Contour pris dans les lignes dessinées', 'Le fichier ne déclare pas de contour, mais des lignes fermées entourent les composants.'],
-    guessed: ['warn', 'Format inconnu, compris par déduction', 'Sonde a reconnu les colonnes de ce fichier toute seule, et les distances entre broches le confirment. Compare quand même quelques broches avec la vraie carte.'],
+    guessed: ['warn', 'Format inconnu, compris par déduction', 'M9T a reconnu les colonnes de ce fichier tout seul, et les distances entre broches le confirment. Compare quand même quelques broches avec la vraie carte.'],
     'guess-side': ['warn', 'Face des composants inconnue', 'Le fichier ne la donne pas : tout est affiché dessus.'],
     'guess-net': ['warn', 'Lignes inconnues', 'Le fichier ne dit pas quelles broches sont reliées.'],
     zones: ['info', 'Zones de cuivre non dessinées', 'Les masses et alimentations en grandes surfaces ne sont pas affichées. Les liaisons entre broches sont complètes.'],
-    'tracks-none': ['info', 'Aucune piste dans ce fichier', 'Il dit quelles broches sont reliées, pas par où passe le cuivre. Sonde n’en invente pas.'],
-    'tracks-unread': ['warn', 'Pistes non affichées', 'Ce fichier contient des pistes que Sonde ne sait pas encore lire. Les liaisons entre broches sont complètes.'],
-    'unit-wrong': ['info', 'Unité mal annoncée', 'Le fichier annonce des millimètres, mais ses dimensions sont en mils. Sonde les lit en mils.'],
+    'tracks-none': ['info', 'Aucune piste dans ce fichier', 'Il dit quelles broches sont reliées, pas par où passe le cuivre. M9T n’en invente pas.'],
+    'tracks-unread': ['warn', 'Pistes non affichées', 'Ce fichier contient des pistes que M9T ne sait pas encore lire. Les liaisons entre broches sont complètes.'],
+    'unit-wrong': ['info', 'Unité mal annoncée', 'Le fichier annonce des millimètres, mais ses dimensions sont en mils. M9T les lit en mils.'],
   };
 
   // Ce que chaque contrôle dit quand il ne trouve rien.
@@ -174,7 +174,7 @@ var SondeCheck = (function () {
 
     // Contour.
     if (board.outlineGuessed) add('outline', 'warn', 'Contour de carte absent', 'Le cadre en pointillés est une estimation autour des composants.', [], 1);
-    else add('outline', 'warn', 'Contour incomplet', 'Sonde a relié les morceaux par un trait pointillé : ces bords ne sont pas dans le fichier.', board.outlineAdded.map(([a, b]) => ({ text: `raccord de ${Math.round(Math.hypot(a[0] - b[0], a[1] - b[1]))} mils` })));
+    else add('outline', 'warn', 'Contour incomplet', 'M9T a relié les morceaux par un trait pointillé : ces bords ne sont pas dans le fichier.', board.outlineAdded.map(([a, b]) => ({ text: `raccord de ${Math.round(Math.hypot(a[0] - b[0], a[1] - b[1]))} mils` })));
 
     // Sens des faces, d'après la numérotation des puces.
     // Il faut assez de puces numérotées sur chaque face pour juger.
@@ -202,14 +202,16 @@ var SondeCheck = (function () {
     add('guess-parts', 'info', 'Cadres de composants estimés', 'Le fichier ne donne pas leur contour : le cadre entoure les broches.', [], loose);
 
     // Ce que le schéma prouve de l'aspect des pièces, et ce qu'il laisse en doute.
-    const off = board.parts.filter((p) => p.absent);
+    const mended = board.parts.filter((p) => p.auto);
+    if (mended.length) add('fixed', 'info', 'Corrigées par toi', 'Ton choix passe avant le fichier et le schéma.', mended.map((p) => ({ text: p.name + (p.absent ? ' : non montée' : ''), part: p })));
+    const off = board.parts.filter((p) => p.absent && !p.auto);
     if (off.length) add('plan-off', 'info', 'Non montées d’après le ' + (board.planned ? 'schéma' : 'fichier'), 'Seules leurs pastilles sont dessinées.', off.map((p) => ({ text: p.name, part: p })));
     if (board.planned) {
       const say = (p, text) => ({ text: p.name + ' : ' + text, part: p });
-      const known = ['', 'plan', 'like', 'file'];
+      const known = ['', 'plan', 'like', 'file', 'fix'];
       const { family, FAMILIES } = SondeBoard;
       add('plan-doubt', 'warn', 'Pièces à l’aspect incertain', 'Le schéma ne suffit pas à prouver leur taille ou leur type. Ce sont les seules à comparer avec la vraie carte.', board.parts.map((p) => [p, SondePlan.proof(p)]).filter(([, why]) => !known.includes(why)).map(([p, why]) => say(p, why)));
-      add('plan-kind', 'info', 'Repères trompeurs', 'Leur valeur dans le schéma dit une autre nature que leur nom. Elles sont dessinées selon le schéma.', board.parts.filter((p) => p.named && family(p) !== p.named).map((p) => say(p, FAMILIES[family(p)][0].toLowerCase())));
+      add('plan-kind', 'info', 'Repères trompeurs', 'Leur valeur dans le schéma dit une autre nature que leur nom. Elles sont dessinées selon le schéma.', board.parts.filter((p) => p.named && !p.auto && family(p) !== p.named).map((p) => say(p, FAMILIES[family(p)][0].toLowerCase())));
       const choice = board.parts.filter((p) => p.spec && p.spec.option && !p.absent);
       if (choice.length) add('plan-option', 'info', 'Montées selon la version de la carte', 'Le schéma les réserve à certaines versions. Elles sont dessinées, mais peuvent manquer sur la tienne.', choice.map((p) => say(p, p.spec.option)));
       const none = board.parts.filter((p) => !p.spec && p.pins.length > 1);

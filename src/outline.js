@@ -77,7 +77,7 @@ var SondeOutline = (function () {
       }
       (closed ? done : open).push(path);
     }
-    // Raccords ajoutés par Sonde : le fichier ne les contient pas, on le dira.
+    // Raccords ajoutés par M9T : le fichier ne les contient pas, on le dira.
     const added = [];
     open = bridge(open, done, added);
     const out = done.concat(open);

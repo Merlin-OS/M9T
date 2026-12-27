@@ -149,16 +149,20 @@ MacBook Pro|16 pouces, 2019|01700`.trim().split('\n')) {
   const bytes = (id) => run('readonly', (cards, files) => files.get(id));
   // Ce que le schéma PDF a appris sur les composants, rangé à côté du fichier de la carte.
   const plan = (id) => run('readonly', (cards, files) => files.get('schema:' + id));
-  const put = (card, data, learnt) => run('readwrite', (cards, files) => {
+  // Le PDF lui-même, pour l'afficher à côté de la carte.
+  const pdf = (id) => run('readonly', (cards, files) => files.get('pdf:' + id));
+  const put = (card, data, learnt, sheet) => run('readwrite', (cards, files) => {
     cards.put(card);
     if (data) files.put(data, card.id);
     if (learnt) files.put(learnt, 'schema:' + card.id);
+    if (sheet) files.put(sheet, 'pdf:' + card.id);
   });
   const remove = (id) => run('readwrite', (cards, files) => {
     cards.delete(id);
     files.delete(id);
     files.delete('schema:' + id);
+    files.delete('pdf:' + id);
   });
 
-  return { describe, goesWith, arrange, list, bytes, plan, put, remove };
+  return { describe, goesWith, arrange, list, bytes, plan, pdf, put, remove };
 })();

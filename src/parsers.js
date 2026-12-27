@@ -485,7 +485,7 @@ var SondeParsers = (function () {
       if (/^\s*\*PADS/i.test(text)) throw new BoardError('Ce .asc vient de PADS, un logiciel de conception. Ce n’est pas un boardview.');
       const name = ascSection(text);
       if (name) out[order.indexOf(name)] = '<<' + name + '.asc>>\r\n' + text + '\r\n';
-      else if (!text.includes('<<format.asc>>')) throw new BoardError('Un de ces fichiers .asc n’est pas reconnu. Sonde attend format.asc, pins.asc et nails.asc.');
+      else if (!text.includes('<<format.asc>>')) throw new BoardError('Un de ces fichiers .asc n’est pas reconnu. M9T attend format.asc, pins.asc et nails.asc.');
       else return text;
     }
     const all = out.join('');
@@ -1176,7 +1176,7 @@ var SondeParsers = (function () {
     const has = (s) => head.includes(s);
 
     if (!bytes.length) throw new BoardError('Le fichier est vide.');
-    if (head.startsWith('%PDF')) throw new BoardError('C’est un schéma PDF. Sonde ouvre les fichiers boardview, à demander avec le schéma de la carte.');
+    if (head.startsWith('%PDF')) throw new BoardError('C’est un schéma PDF. M9T ouvre les fichiers boardview, à demander avec le schéma de la carte.');
     if (/^(PK\x03\x04|Rar!|7z\xbc\xaf)/.test(head)) throw new BoardError('C’est une archive. Décompresse-la, puis ouvre le fichier boardview qu’elle contient.');
     if (head.startsWith('\x1f\x8b\x08')) return readAny(gunzip(bytes), fileName.replace(/\.gz$/i, ''), keys, unit);
 
@@ -1198,24 +1198,24 @@ var SondeParsers = (function () {
     const tools = { BoardError, emptyRaw, note, unit };
     if (cad) return SondeCAD.read[cad](decodeText(bytes), tools);
 
-    // Format inconnu. En texte, ses colonnes se devinent et se contrôlent ; sinon Sonde refuse.
+    // Format inconnu. En texte, ses colonnes se devinent et se contrôlent ; sinon M9T refuse.
     const text = readable(bytes);
     const raw = text && SondeGuess.read(text, tools);
     if (raw) return raw;
     const why = known(head, ext);
     if (why) throw unknown(why, bytes, fileName);
     if (ext === 'tvw' || ext === 'bv' || ext === 'pcb') throw unknown('Le format .' + ext + ' n’est pas pris en charge. Essaie une version .brd, .bdv, .bvr, .cad ou .pcb (XZZ ou PADS) de la même carte.', bytes, fileName);
-    throw unknown(text ? 'Ce fichier est du texte, mais Sonde n’y trouve pas de tableau donnant la place des broches.' : 'Format non reconnu. Sonde ouvre les fichiers .pcb (XZZ ou PADS), .brd, .bdv, .asc, .bvr, .brd2, .cad, .fz, .kicad_pcb, et les tableaux de broches en texte.', bytes, fileName);
+    throw unknown(text ? 'Ce fichier est du texte, mais M9T n’y trouve pas de tableau donnant la place des broches.' : 'Format non reconnu. M9T ouvre les fichiers .pcb (XZZ ou PADS), .brd, .bdv, .asc, .bvr, .brd2, .cad, .fz, .kicad_pcb, et les tableaux de broches en texte.', bytes, fileName);
   }
 
   // Formats reconnus mais pas encore lus : dire lequel, et quoi demander à la place.
   function known(head, ext) {
-    if (/Standard (Jet|ACE) DB/.test(head)) return 'Ce fichier est une base de données Access, sans doute un boardview .bv. Sonde ne sait pas encore la lire. Essaie une version .brd ou .cad de la même carte.';
-    if (/<IPC-2581/.test(head)) return 'Ce fichier est au format IPC-2581. Sonde ne sait pas encore le lire.';
-    if (/^\s*\*?!?PADS-/.test(head)) return 'Ce fichier est un export texte de PADS. Sonde ne sait pas encore le lire.';
+    if (/Standard (Jet|ACE) DB/.test(head)) return 'Ce fichier est une base de données Access, sans doute un boardview .bv. M9T ne sait pas encore la lire. Essaie une version .brd ou .cad de la même carte.';
+    if (/<IPC-2581/.test(head)) return 'Ce fichier est au format IPC-2581. M9T ne sait pas encore le lire.';
+    if (/^\s*\*?!?PADS-/.test(head)) return 'Ce fichier est un export texte de PADS. M9T ne sait pas encore le lire.';
     // Eagle d'avant la version 6 : des blocs de 24 octets, au lieu du texte lisible d'aujourd'hui.
-    if (/^\x10[\x00\x80][\s\S]{22}\x11\x00/.test(head)) return 'Ce .brd vient d’un ancien Eagle, d’avant la version 6. Sonde ne lit que les suivantes. Ouvre-le dans un Eagle plus récent, enregistre-le, puis redonne-le à Sonde.';
-    if (ext === 'brd') return 'Ce .brd n’est pas un boardview connu. Il vient sans doute d’Allegro, un logiciel de conception que Sonde ne sait pas lire.';
+    if (/^\x10[\x00\x80][\s\S]{22}\x11\x00/.test(head)) return 'Ce .brd vient d’un ancien Eagle, d’avant la version 6. M9T ne lit que les suivantes. Ouvre-le dans un Eagle plus récent, enregistre-le, puis redonne-le à M9T.';
+    if (ext === 'brd') return 'Ce .brd n’est pas un boardview connu. Il vient sans doute d’Allegro, un logiciel de conception que M9T ne sait pas lire.';
     return '';
   }
 
@@ -1228,7 +1228,7 @@ var SondeParsers = (function () {
     const zlib = [];
     for (let i = 0; i + 1 < part.length && zlib.length < 8; i++) if (part[i] === 0x78 && /^(1|94|156|218)$/.test(String(part[i + 1])) && zlibAt(part, i)) zlib.push(i);
     const e = new BoardError(message);
-    e.sample = ['Diagnostic Sonde : format inconnu', 'Extension : ' + ((/\.([^.]+)$/.exec(fileName || '') || ['', 'aucune'])[1]), 'Taille : ' + bytes.length + ' octets',
+    e.sample = ['Diagnostic M9T : format inconnu', 'Extension : ' + ((/\.([^.]+)$/.exec(fileName || '') || ['', 'aucune'])[1]), 'Taille : ' + bytes.length + ' octets',
       'Début : ' + [...bytes.subarray(0, 64)].map((b) => b.toString(16).padStart(2, '0')).join(' '), 'Mélange : ' + mix.toFixed(2) + ' bits sur 8 (au-dessus de 7,9 : compressé ou chiffré)',
       'Blocs compressés possibles : ' + (zlib.join(', ') || 'aucun'), 'Texte : ' + (readable(bytes) ? 'oui' : 'non')].join('\r\n') + '\r\n';
     return e;

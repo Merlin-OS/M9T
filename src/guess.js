@@ -1,4 +1,4 @@
-/* Boardview d'un format que Sonde ne connaît pas, mais écrit en texte : un tableau de broches.
+/* Boardview d'un format que M9T ne connaît pas, mais écrit en texte : un tableau de broches.
  *
  * Chaque colonne est reconnue par son titre s'il y en a un, sinon par ce qu'elle contient. Puis
  * la physique tranche : les broches d'un même composant sont proches, deux broches ne sont pas au
