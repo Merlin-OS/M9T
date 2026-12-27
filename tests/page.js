@@ -846,6 +846,77 @@ const simule = async (say) => {
   hit('out:restore:install');
   hit('board:nand');
   ok('sans la carte du modèle, M9T la demande', /Il manque la carte de ce modèle/.test(D().querySelector('dialog').innerText) && /iMac 24 pouces M1/.test(D().querySelector('dialog').innerText));
+  // Le vrai chemin : « Ouvrir un fichier », la fenêtre de choix, puis le fichier. La piste doit suivre.
+  const talk = () => D().querySelector('dialog');
+  const press = (re) => { const b = [...talk().querySelectorAll('button')].find((x) => re.test(x.textContent)); if (!b) throw new Error('bouton absent : ' + re + ' dans ' + talk().innerText); b.click(); };
+  const demo = () => new W.TextEncoder().encode(SondeDemo.file());
+  let asked = 0;
+  $('picker').click = () => { asked++; };
+  const give = async (...files) => {
+    await until(() => asked > 0); asked = 0;
+    const box = new W.DataTransfer();
+    for (const [name, bytes] of files) box.items.add(new W.File([bytes], name));
+    $('picker').files = box.files;
+    $('picker').onchange();
+  };
+  const tracked = () => $('sim').hidden && A.state.panel === 'fault' && !!A.state.data.fault.key && /Piste : La mémoire de stockage soudée/.test($('inspector').innerText);
+  const sim = () => { if ($('sim').hidden) $('simulate').click(); };
+  const stage = (model) => { sim(); if (key('again')) hit('again'); if (key('kind:iMac').getAttribute('aria-pressed') !== 'true') hit('kind:iMac'); choose('model', model); hit('screen:exclam'); hit('out:dfu:vu'); hit('out:revive:non'); hit('out:restore:install'); };
+  const drop = async () => { await wait(300); await wipe(); const sim = localStorage['sonde:simulation']; localStorage.clear(); localStorage['sonde:simulation'] = sim; await boot(); asked = 0; $('picker').click = () => { asked++; }; };
+
+  press(/^Ouvrir un fichier$/);
+  await give(['820-02009-A.cad', demo()]);
+  ok('la carte ajoutée montre aussitôt quoi tester', await until(tracked), [A.state.panel, $('inspector').innerText.slice(0, 200)]);
+  await wait(400); A.draw();
+  ok('avec ses points numérotés', A.atelier.discs().length > 0);
+  sim(); hit('board:nand');
+  ok('la deuxième fois, M9T ne redemande pas la carte', await until(tracked) && !talk().open && !asked);
+  $('cards').click(); sim(); hit('board:nand');
+  ok('ni en passant par « Mes cartes »', await until(tracked) && !talk().open && !asked);
+  await wait(400); await boot(); $('picker').click = () => { asked++; };
+  await until(() => D().querySelector('.board-card'));
+  sim(); hit('board:nand');
+  ok('ni après avoir fermé M9T', await until(tracked) && !talk().open && !asked, talk().innerText);
+
+  // Un autre modèle est simulé : M9T le dit, et un clic suffit pour continuer.
+  stage('iMac 24 pouces M4 2024');
+  ok('la liste dit quel modèle a sa carte', /M1.*carte rangée/.test(key('model').innerText.replace(/\n/g, ' ')) && !/M4[^)]*carte rangée/.test(key('model').options[key('model').selectedIndex].text));
+  hit('board:nand');
+  ok('la carte d’un autre modèle : M9T dit laquelle', talk().open && /Tu simules un iMac 24 pouces M4/.test(talk().innerText) && /celle d’un iMac 24 pouces M1/.test(talk().innerText), talk().innerText);
+  press(/^Un iMac 24 pouces M1/);
+  ok('continuer avec sa carte montre quoi tester', await until(tracked), [A.state.panel, $('notice').textContent]);
+  sim();
+  ok('la machine simulée est devenue celle de la carte, essais gardés', key('model').value === 'iMac 24 pouces M1 2021' && !!key('undo:restore') && !!key('undo:dfu'), key('model').value);
+  stage('iMac 24 pouces M4 2024'); hit('board:nand'); press(/quand même$/);
+  ok('montrer quand même : la piste s’affiche, avec la réserve', await until(() => tracked() && /peuvent être ailleurs/.test($('notice').textContent)), $('notice').textContent);
+  sim(); hit('board:nand');
+  ok('et ce choix est retenu', await until(tracked) && !talk().open);
+
+  // Le chemin de l'utilisateur : aucune carte, mauvais modèle simulé, puis le fichier.
+  sim(); await drop();
+  stage('iMac 24 pouces M4 2024'); hit('board:nand'); press(/^Ouvrir un fichier$/);
+  await give(['820-02009 820-02009-A .cad', demo()]);
+  ok('un fichier d’un autre modèle ne laisse plus sans réponse', await until(() => talk().open && /autre modèle/.test(talk().innerText)), talk().innerText);
+  press(/^Un iMac 24 pouces M1/);
+  ok('et mène aux points à tester', await until(tracked));
+
+  // Un nom de fichier qui ne dit rien : la carte choisie pour ce Mac est retenue.
+  sim(); await drop();
+  stage('iMac 24 pouces M1 2021'); hit('board:nand'); press(/^Ouvrir un fichier$/);
+  await give(['carte.cad', demo()]);
+  ok('un nom de fichier muet n’arrête pas la piste', await until(tracked), talk().innerText);
+  sim(); hit('board:nand');
+  ok('et la carte n’est pas redemandée', await until(tracked) && !talk().open && !asked);
+
+  // Annuler oublie la piste : une carte ouverte plus tard s'ouvre normalement.
+  sim(); await drop();
+  sim(); hit('board:nand'); press(/^Ouvrir un fichier$/);
+  await until(() => asked > 0); $('picker').oncancel();
+  A.openBytes(demo(), '820-02009-A.cad');
+  await wait(300);
+  ok('après une annulation, la carte s’ouvre sans la piste', A.state.panel === '' && !talk().open, A.state.panel);
+  sim(); await drop();
+  sim(); hit('board:nand');
   D().querySelector('dialog').close();
   A.openBytes(W.Uint8Array.from(new Uint8Array(await (await fetch('fixtures/plain.brd', { cache: 'no-store' })).arrayBuffer())), '820-02009-A.brd');
   ok('ouvrir une carte quitte la simulation', $('sim').hidden && !D().body.classList.contains('empty') && $('simulate').getAttribute('aria-pressed') === 'false');

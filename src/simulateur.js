@@ -194,11 +194,20 @@ function SondeSimulator(app) {
     for (const ask of Object.keys(it.see)) if (!M.asksOf(m).includes(ask)) delete it.see[ask];
     save();
   }
+  // Une famille s'ouvre sur le modèle dont la carte est rangée, sinon sur le plus récent.
+  const first = (k) => app.macs().map(M.find).find((x) => x && x.kind === k) || M.MACHINES.find((x) => x.kind === k);
   function chooser(m) {
     const list = M.MACHINES.filter((x) => x.kind === kind);
+    const ready = app.macs();
     return h('div', { class: 'sim-pick' },
-      h('div', { class: 'segment', role: 'group', 'aria-label': 'Famille' }, Object.keys(M.LIST).map((k) => h('button', { type: 'button', 'aria-pressed': String(kind === k), 'data-k': 'kind:' + k, onclick: () => { kind = k; pick(M.MACHINES.find((x) => x.kind === k)); } }, k))),
-      h('select', { 'aria-label': 'Modèle', 'data-k': 'model', onchange: (e) => pick(M.find(e.target.value)) }, list.map((x) => h('option', { value: x.id, selected: x.id === m.id }, x.name + (x.years ? ', ' + x.years : '')))));
+      h('div', { class: 'segment', role: 'group', 'aria-label': 'Famille' }, Object.keys(M.LIST).map((k) => h('button', { type: 'button', 'aria-pressed': String(kind === k), 'data-k': 'kind:' + k, onclick: () => { if (kind === k) return; kind = k; pick(first(k)); } }, k))),
+      h('select', { 'aria-label': 'Modèle', 'data-k': 'model', onchange: (e) => pick(M.find(e.target.value)) }, list.map((x) => h('option', { value: x.id, selected: x.id === m.id }, x.name + (x.years ? ', ' + x.years : '') + (ready.includes(x.id) ? ' (carte rangée)' : '')))));
+  }
+  // Un autre modèle confirmé depuis la carte : les réponses restent, la piste est relue pour ce Mac.
+  function turnTo(id, cause) {
+    pick(M.find(id));
+    const m = machine();
+    return M.causesOf(m).includes(cause) ? { machine: m, place: M.placeOf(cause, it), from: { cause, say: M.nameOf(cause, m) } } : null;
   }
 
   // --------------------------------------------------------- les conclusions
@@ -290,7 +299,7 @@ function SondeSimulator(app) {
 
   function render() {
     if (root.hidden) return;
-    if (!machine()) it.machine = M.MACHINES.find((x) => x.kind === kind).id;
+    if (!machine()) it.machine = first(kind).id;
     const m = machine();
     const e = M.examine(m, it, cases());
     const held = document.activeElement && root.contains(document.activeElement) ? document.activeElement.dataset.k : null;
@@ -321,12 +330,12 @@ function SondeSimulator(app) {
     if (held) { const el = [...root.querySelectorAll('[data-k]')].find((x) => x.dataset.k === held); if (el) el.focus({ preventScroll: true }); }
   }
 
-  // Arriver depuis une carte ouverte : sa machine est choisie, sauf enquête en cours.
+  // Sans enquête en cours, la machine est celle de la carte ouverte, sinon de la dernière carte ouverte.
   function show(title) {
-    const m = title && M.fromTitle(title);
+    const m = (title && M.fromTitle(title)) || M.find(app.macs()[0]);
     if (m && !Object.keys(it.see).length && !Object.keys(it.done).length) { it.machine = m.id; kind = m.kind; }
     root.hidden = false;
     render();
   }
-  return { show, render, get at() { return it; } };
+  return { show, render, turnTo, get at() { return it; } };
 }

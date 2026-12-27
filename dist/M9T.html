@@ -340,6 +340,7 @@ canvas:focus-visible { outline-offset: -2px; }
 .mine em { font-style: normal; color: var(--soft); }
 .inspector .verdict.bad { color: var(--bad) !important; }
 .choices { display: grid; }
+.choices + .quiet { margin-top: 12px; }
 .choices button { padding: 7px 2px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; text-align: left; white-space: normal; }
 .choices button:hover { background: var(--hover); }
 .choices .best { font-weight: 600; background: var(--pick); padding-inline: 8px; }
@@ -9902,11 +9903,20 @@ function SondeSimulator(app) {
     for (const ask of Object.keys(it.see)) if (!M.asksOf(m).includes(ask)) delete it.see[ask];
     save();
   }
+  // Une famille s'ouvre sur le modèle dont la carte est rangée, sinon sur le plus récent.
+  const first = (k) => app.macs().map(M.find).find((x) => x && x.kind === k) || M.MACHINES.find((x) => x.kind === k);
   function chooser(m) {
     const list = M.MACHINES.filter((x) => x.kind === kind);
+    const ready = app.macs();
     return h('div', { class: 'sim-pick' },
-      h('div', { class: 'segment', role: 'group', 'aria-label': 'Famille' }, Object.keys(M.LIST).map((k) => h('button', { type: 'button', 'aria-pressed': String(kind === k), 'data-k': 'kind:' + k, onclick: () => { kind = k; pick(M.MACHINES.find((x) => x.kind === k)); } }, k))),
-      h('select', { 'aria-label': 'Modèle', 'data-k': 'model', onchange: (e) => pick(M.find(e.target.value)) }, list.map((x) => h('option', { value: x.id, selected: x.id === m.id }, x.name + (x.years ? ', ' + x.years : '')))));
+      h('div', { class: 'segment', role: 'group', 'aria-label': 'Famille' }, Object.keys(M.LIST).map((k) => h('button', { type: 'button', 'aria-pressed': String(kind === k), 'data-k': 'kind:' + k, onclick: () => { if (kind === k) return; kind = k; pick(first(k)); } }, k))),
+      h('select', { 'aria-label': 'Modèle', 'data-k': 'model', onchange: (e) => pick(M.find(e.target.value)) }, list.map((x) => h('option', { value: x.id, selected: x.id === m.id }, x.name + (x.years ? ', ' + x.years : '') + (ready.includes(x.id) ? ' (carte rangée)' : '')))));
+  }
+  // Un autre modèle confirmé depuis la carte : les réponses restent, la piste est relue pour ce Mac.
+  function turnTo(id, cause) {
+    pick(M.find(id));
+    const m = machine();
+    return M.causesOf(m).includes(cause) ? { machine: m, place: M.placeOf(cause, it), from: { cause, say: M.nameOf(cause, m) } } : null;
   }
 
   // --------------------------------------------------------- les conclusions
@@ -9998,7 +10008,7 @@ function SondeSimulator(app) {
 
   function render() {
     if (root.hidden) return;
-    if (!machine()) it.machine = M.MACHINES.find((x) => x.kind === kind).id;
+    if (!machine()) it.machine = first(kind).id;
     const m = machine();
     const e = M.examine(m, it, cases());
     const held = document.activeElement && root.contains(document.activeElement) ? document.activeElement.dataset.k : null;
@@ -10029,14 +10039,14 @@ function SondeSimulator(app) {
     if (held) { const el = [...root.querySelectorAll('[data-k]')].find((x) => x.dataset.k === held); if (el) el.focus({ preventScroll: true }); }
   }
 
-  // Arriver depuis une carte ouverte : sa machine est choisie, sauf enquête en cours.
+  // Sans enquête en cours, la machine est celle de la carte ouverte, sinon de la dernière carte ouverte.
   function show(title) {
-    const m = title && M.fromTitle(title);
+    const m = (title && M.fromTitle(title)) || M.find(app.macs()[0]);
     if (m && !Object.keys(it.see).length && !Object.keys(it.done).length) { it.machine = m.id; kind = m.kind; }
     root.hidden = false;
     render();
   }
-  return { show, render, get at() { return it; } };
+  return { show, render, turnTo, get at() { return it; } };
 }
 </script>
 <script>
@@ -11887,8 +11897,9 @@ const SondeAtelier = (app) => {
     try {
       board = SondeBoard.load(bytes, name, keys(), stored && stored.layout);
     } catch (e) {
-      if (e instanceof SondeParsers.KeyError) askKey(e.kind, e.wrong, () => openBytes(bytes, name));
-      else if (e instanceof SondeParsers.BoardError) {
+      if (e instanceof SondeParsers.KeyError) return askKey(e.kind, e.wrong, () => openBytes(bytes, name));
+      wanted = null;
+      if (e instanceof SondeParsers.BoardError) {
         // Format inconnu : sa signature suffit pour l'étudier, sans donner la carte.
         const save = { label: 'Enregistrer le diagnostic', run: () => download(name.replace(/\.[^.]*$/, '') + ' - diagnostic.txt', '\ufeff' + e.sample, 'text/plain') };
         dialog('Impossible d’ouvrir ' + name, h('div', {}, h('p', {}, e.message), e.sample && h('p', { class: 'quiet' }, 'Le diagnostic décrit le format du fichier, pas son contenu : il sert à l’ajouter à M9T.')), [e.sample && save, { label: 'Fermer', main: true }].filter(Boolean));
@@ -11903,6 +11914,7 @@ const SondeAtelier = (app) => {
     state.data = stored || { app: 'sonde', version: 1, file: name, parts: {}, nets: {} };
     setBoard(board, name);
     remember(board.id, board, bytes, name, true, joinPlan(board));
+    if (wanted) arrive();
   }
 
   function setBoard(board, name) {
@@ -12119,6 +12131,10 @@ const SondeAtelier = (app) => {
     }
     const n = shelf.cards.length - before;
     notice((n ? plural(n, 'carte ajoutée', 'cartes ajoutées') : 'Aucune nouvelle carte') + (linked ? ', ' + plural(linked, 'schéma associé', 'schémas associés') : '') + (lost.length ? '. Fichiers non reconnus : ' + lost.join(', ') : '') + '.', lost.length > 0);
+    if (!wanted) return;
+    const { machine, place, from } = wanted;
+    wanted = null;
+    toBoard(machine, place, from);
   }
 
   // Associe un schéma à des cartes rangées, sans rien afficher. Rend le nombre d'associations.
@@ -12138,6 +12154,7 @@ const SondeAtelier = (app) => {
   }
 
   async function openCard(card) {
+    wanted = null;
     let bytes = null;
     try {
       bytes = await SondeShelf.bytes(card.id);
@@ -12233,28 +12250,90 @@ const SondeAtelier = (app) => {
 
   /* D'une piste au diagnostic sur la carte : la carte de ce modèle si elle est rangée, sinon celle
    * que l'utilisateur ouvre. Une carte d'un autre modèle n'est jamais prise en silence. */
-  async function toBoard(machine, { fault, first }, from) {
-    const go = () => {
-      leaveShelf();
-      if (state.panel !== 'fault') atelier.open('fault');
-      const can = atelier.can();
-      if (can.includes(fault)) return atelier.choose(fault, undefined, { first, from });
-      if (can.includes('plugs') && SondeMachine.CAUSES[from.cause].kind === 'piece') {
-        atelier.choose('plugs', undefined, { from });
-        return notice('Les noms des lignes ne disent pas laquelle est la bonne prise : les voici toutes.', true);
-      }
-      return notice('Les noms des lignes de cette carte ne permettent pas de situer cette panne : choisis-en une proche dans la liste.', true);
-    };
-    const of = (card) => card && SondeMachine.fromTitle(card.title);
+  const fullName = (m) => `${m.kind} ${m.name}`;
+  // Le Mac d'une carte, si son nom est assez précis pour le dire.
+  const macOf = (card) => (card && /20\d\d|\bM\d\b/.test(card.title) && SondeMachine.fromTitle(card.title)) || null;
+  // also : les Mac pour lesquels l'utilisateur a dit « c'est cette carte ».
+  const fits = (card, machine) => !!card && ((macOf(card) || {}).id === machine.id || (card.also || []).includes(machine.id));
+  let wanted = null; // la piste à montrer sur la prochaine carte ouverte
+
+  function showTrack({ place, from }) {
+    leaveShelf();
+    if (state.panel !== 'fault') atelier.open('fault');
+    const can = atelier.can();
+    if (can.includes(place.fault)) return atelier.choose(place.fault, undefined, { first: place.first, from });
+    if (can.includes('plugs') && SondeMachine.CAUSES[from.cause].kind === 'piece') {
+      atelier.choose('plugs', undefined, { from });
+      return notice('Les noms des lignes ne disent pas laquelle est la bonne prise : les voici toutes.', true);
+    }
+    return notice('Les noms des lignes de cette carte ne permettent pas de situer cette panne : choisis-en une proche dans la liste.', true);
+  }
+  async function showOn(card, track) {
+    if (!state.board || cardOf(state.board) !== card) await openCard(card);
+    if (state.board && cardOf(state.board) === card) showTrack(track);
+  }
+  // L'utilisateur dit que cette carte va avec ce Mac : M9T ne le redemandera plus.
+  function join(card, machine) {
+    card.also = [...new Set([...(card.also || []), machine.id])];
+    SondeShelf.put(card).catch((e) => console.error(e));
+  }
+  function askBoard(track) {
+    setTimeout(() => { pick('', openFiles, true); wanted = track; });
+  }
+
+  async function toBoard(machine, place, from) {
+    const track = { machine, place, from };
     const now = state.board && cardOf(state.board);
-    if (now && (of(now) || {}).id === machine.id) return go();
-    const mine = shelf.cards.filter((c) => (of(c) || {}).id === machine.id);
-    const open = async (card) => { await openCard(card); if (state.board && cardOf(state.board) === card) go(); };
-    if (mine.length === 1) return open(mine[0]);
-    const name = `${machine.kind} ${machine.name}`;
-    if (mine.length) return dialog('Quelle carte ?', h('div', { class: 'choices' }, mine.map((c) => h('button', { type: 'button', onclick: () => { $('dialog').close(); open(c); } }, [c.title, c.number].filter(Boolean).join(', ')))), [{ label: 'Annuler' }]);
-    const unknown = state.board && !of(now); // un nom de fichier qui ne dit pas le modèle
-    dialog('Il manque la carte de ce modèle', h('div', {}, h('p', {}, `Ajoute la boardview du ${name} : M9T y placera les pointes, mesure après mesure.`), state.board && h('p', { class: 'quiet' }, unknown ? `M9T ne reconnaît pas le modèle de la carte ouverte, ${state.board.fileName}. Prends-la seulement si c’est bien celle de cette machine.` : 'La carte ouverte vient d’un autre modèle : ses mesures ne vaudraient pas pour celui-ci.')), [{ label: 'Annuler' }, unknown && { label: 'Prendre la carte ouverte', run: go }, { label: 'Ouvrir un fichier', main: true, run: () => { setTimeout(() => $('open').click()); } }].filter(Boolean));
+    if (fits(now, machine)) return showOn(now, track);
+    const mine = shelf.cards.filter((c) => fits(c, machine));
+    if (mine.length === 1) return showOn(mine[0], track);
+    if (mine.length) return dialog('Quelle carte ?', h('div', { class: 'choices' }, mine.map((c) => h('button', { type: 'button', onclick: () => { $('dialog').close(); showOn(c, track); } }, [c.title, c.number].filter(Boolean).join(', ')))), [{ label: 'Annuler' }]);
+    // Une carte de la même famille, la carte ouverte d'abord : le modèle simulé n'est peut-être pas le bon.
+    const near = shelf.cards.filter((c) => (macOf(c) || {}).kind === machine.kind).sort((a, b) => (b === now) - (a === now) || (b.opened || 0) - (a.opened || 0));
+    if (near.length) return otherModel(near.slice(0, 4), track);
+    const unknown = now && !macOf(now); // un nom de fichier qui ne dit pas le modèle
+    return dialog('Il manque la carte de ce modèle', h('div', {}, h('p', {}, `Ajoute la boardview du ${fullName(machine)} : M9T y montrera quoi tester, point après point.`), now && h('p', { class: 'quiet' }, unknown ? `M9T ne reconnaît pas le modèle de la carte ouverte, ${state.board.fileName}. Prends-la seulement si c’est bien celle de cette machine.` : `La carte ouverte est celle d’un autre modèle : ${now.title}.`)), [
+      { label: 'Annuler' },
+      unknown && { label: 'Prendre la carte ouverte', run: () => { join(now, machine); showTrack(track); } },
+      { label: 'Ouvrir un fichier', main: true, run: () => askBoard(track) },
+    ].filter(Boolean));
+  }
+
+  // Le Mac simulé et la carte ne vont pas ensemble : le dire, et proposer de quoi continuer.
+  function otherModel(cards, track) {
+    const { machine, from } = track;
+    const act = (label, run, best) => h('button', { type: 'button', class: best ? 'best' : '', onclick: () => { $('dialog').close(); run(); } }, label);
+    const macs = cards.filter((c, i) => macOf(c) && cards.findIndex((x) => (macOf(x) || {}).id === macOf(c).id) === i);
+    const turn = (card) => {
+      const next = simulator.turnTo(macOf(card).id, from.cause);
+      if (next) return showOn(card, next);
+      showSim();
+      return notice('Sur ce modèle, la piste n’est plus la même : la voici.', true);
+    };
+    dialog('Ta carte est celle d’un autre modèle', h('div', {},
+      h('p', {}, `Tu simules un ${fullName(machine)}. `, cards.length > 1 ? `Tes cartes sont celles d’autres ${machine.kind}.` : `Ta carte est celle d’un ${macs.length ? fullName(macOf(cards[0])) : cards[0].title}.`, ' Quel Mac as-tu devant toi ?'),
+      h('div', { class: 'choices' },
+        macs.map((c, i) => act(`Un ${fullName(macOf(c))} : continuer avec sa carte`, () => turn(c), !i)),
+        act(`Un ${fullName(machine)} : ouvrir sa carte`, () => askBoard(track)),
+        cards.length === 1 && act(`Un ${fullName(machine)}, mais montrer sur cette carte quand même`, async () => {
+          join(cards[0], machine);
+          await showOn(cards[0], track);
+          notice(`Ces points sont ceux de la carte ouverte. Sur un ${fullName(machine)}, ils peuvent être ailleurs.`, true);
+        })),
+      h('p', { class: 'quiet' }, 'Les essais déjà faits sont gardés.')), [{ label: 'Annuler' }]);
+  }
+
+  // La carte demandée vient de s'ouvrir : la piste reprend où elle s'était arrêtée.
+  function arrive() {
+    const track = wanted;
+    wanted = null;
+    const card = cardOf(state.board);
+    const mac = macOf(card);
+    if (card && !fits(card, track.machine)) {
+      if (mac || (card.kind && !SondeMachine.LIST[card.kind])) return otherModel([card], track);
+      join(card, track.machine); // son nom ne dit pas le modèle : c'est l'utilisateur qui l'a choisie pour ce Mac
+    }
+    return showTrack(track);
   }
 
   // Copier un texte. Hors contexte sûr, le vieux chemin prend le relais.
@@ -14046,6 +14125,8 @@ const SondeAtelier = (app) => {
     input.accept = accept;
     input.multiple = !!many;
     input.value = '';
+    wanted = null;
+    input.oncancel = () => { wanted = null; };
     input.onchange = () => { if (input.files[0]) run(many ? input.files : input.files[0]); };
     input.click();
   }
@@ -14072,7 +14153,9 @@ const SondeAtelier = (app) => {
 
   const sheets = SondeSheets({ state, h, $, store, notice, pick, openFile, link, refresh, select, findNet, planBytes });
 
-  const simulator = SondeSimulator({ state, h, $, store, notice, copy, toBoard, found: (cause) => atelier.found(cause), leave: leaveSim });
+  const simulator = SondeSimulator({ state, h, $, store, notice, copy, toBoard, found: (cause) => atelier.found(cause), leave: leaveSim,
+    // Les Mac dont la carte est rangée, la dernière ouverte d'abord.
+    macs: () => [...shelf.cards].sort((a, b) => (b.opened || 0) - (a.opened || 0)).flatMap((c) => [(macOf(c) || {}).id, ...(c.also || [])]).filter(Boolean) });
   $('cards').onclick = () => (document.body.classList.contains('empty') && !simOpen() ? leaveShelf() : showShelf());
   $('simulate').onclick = $('simulate2').onclick = () => (simOpen() ? leaveSim() : showSim());
   $('shelf-back').onclick = leaveShelf;
@@ -14158,7 +14241,7 @@ const SondeAtelier = (app) => {
     e.preventDefault();
     depth = 0;
     document.body.classList.remove('dropping');
-    if (e.dataTransfer.files[0]) openFiles(e.dataTransfer.files);
+    if (e.dataTransfer.files[0]) { wanted = null; openFiles(e.dataTransfer.files); }
   });
 
   // Dans M9T.exe et M9T.app, la fenêtre transmet les fichiers déposés sur l'icône du programme, et la

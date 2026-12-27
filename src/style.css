@@ -330,6 +330,7 @@ canvas:focus-visible { outline-offset: -2px; }
 .mine em { font-style: normal; color: var(--soft); }
 .inspector .verdict.bad { color: var(--bad) !important; }
 .choices { display: grid; }
+.choices + .quiet { margin-top: 12px; }
 .choices button { padding: 7px 2px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; text-align: left; white-space: normal; }
 .choices button:hover { background: var(--hover); }
 .choices .best { font-weight: 600; background: var(--pick); padding-inline: 8px; }

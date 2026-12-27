@@ -57,7 +57,7 @@ Choisis un Mac, dis ce que montre l'écran et ce que tu as déjà constaté. M9T
 
 ![Un MacBook Air M4 à l'écran noir : M9T propose d'essayer un autre chargeur et classe les causes](docs/images/simulateur.jpg)
 
-Quand une piste se dégage, « Montrer sur la carte » ouvre la carte de ce modèle et montre quoi tester, dans l'ordre. Ce que tu trouves revient dans la machine simulée. Le lien suit le nom des lignes et des prises : si la carte ne les donne pas, M9T le dit.
+Quand une piste se dégage, « Montrer sur la carte » ouvre la carte de ce modèle et montre quoi tester, dans l'ordre. Si elle manque, ajoute son fichier : les points s'affichent aussitôt. Si ta carte est celle d'un autre modèle, M9T te demande quel Mac tu as devant toi. Ce que tu trouves revient dans la machine simulée. Le lien suit le nom des lignes et des prises : si la carte ne les donne pas, M9T le dit.
 
 ![Un iMac dont la restauration échoue : la piste retenue et le bouton « Montrer sur la carte »](docs/images/piste.jpg)
 
