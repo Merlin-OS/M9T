@@ -25,9 +25,14 @@ Tout est dans la [dernière version](../../releases/latest). Tes cartes et tes m
 2. Double-clique dessus. Il n'y a rien à installer.
 3. La première fois, Windows peut afficher « Windows a protégé votre ordinateur », parce que le programme n'est pas signé. Clique sur « Informations complémentaires », puis « Exécuter quand même ».
 
-### Mac
+### Mac (macOS 13 ou plus récent, puce Apple ou Intel)
 
-L'application Mac est écrite, mais pas encore fabriquée ni essayée : elle arrivera dans une prochaine version. En attendant, télécharge `M9T.html` et ouvre-le avec un navigateur récent.
+1. Télécharge `M9T.dmg` et ouvre-le.
+2. Glisse M9T dans le dossier Applications, juste à côté.
+3. Ouvre M9T depuis Applications. La première fois, macOS le bloque, parce que M9T n'est pas enregistré auprès d'Apple. Clique sur « Terminé », pas sur « Placer dans la corbeille ».
+4. Ouvre Réglages Système, puis Confidentialité et sécurité. Descends jusqu'à la ligne qui parle de M9T et clique sur « Ouvrir quand même ». Sur macOS 13 et 14, un clic droit sur M9T puis « Ouvrir » suffit.
+
+C'est à faire une seule fois.
 
 ### Sans programme
 
@@ -128,14 +133,14 @@ L'intérieur des puces n'est écrit nulle part. Quand la carte ne permet pas de 
 | Machine simulée | Les fiches des Mac viennent des pages d'aide d'Apple ; le poids de chaque cause est un jugement de réparateur, pas une statistique |
 | Journaux et rapports de plantage | Testés avec des journaux inventés seulement |
 | Application Windows | Essayée sur un PC Windows 11 |
-| Application Mac | Écrite, jamais fabriquée ni essayée |
+| Application Mac | Fabriquée et essayée automatiquement sur des Mac de GitHub (macOS 26 sur puce Apple, macOS 15 sur Intel), pas encore à l'atelier |
 | `.pcb` XZZ, `.fz`, `.bdv`, `.asc` | Testés avec des fichiers fabriqués pour ce projet, pas encore avec des vrais |
 
 Le détail de chaque essai, avec ses limites, est dans [docs/AUDIT.md](docs/AUDIT.md).
 
 ## La suite
 
-Les prochains chantiers : l'application Mac, comparer les valeurs à de vraies mesures, lire de vrais journaux, essayer les schémas d'autres fabricants et ajouter des formats. Si une valeur te paraît fausse ou qu'une carte s'affiche mal, [ouvre un ticket](../../issues) avec le format et ce que dit le rapport de vérification, sans joindre le fichier de la carte.
+Les prochains chantiers : comparer les valeurs à de vraies mesures, lire de vrais journaux, essayer les schémas d'autres fabricants et ajouter des formats. Si une valeur te paraît fausse ou qu'une carte s'affiche mal, [ouvre un ticket](../../issues) avec le format et ce que dit le rapport de vérification, sans joindre le fichier de la carte.
 
 ## Formats
 
@@ -180,6 +185,8 @@ python3 tests/make_schema.py     # refait la carte inventée et ses schémas PDF
 node tests/run.js                # lance les tests des lecteurs et du calcul
 python3 -m http.server 8765 --bind 127.0.0.1   # puis ouvrir /tests/page.html : essaie la vraie page
 ```
+
+À chaque envoi sur `main`, GitHub fabrique `M9T.dmg` et l'essaie sur deux Mac (`.github/workflows/mac.yml`).
 
 ## Remerciements
 

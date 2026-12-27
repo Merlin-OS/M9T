@@ -1,0 +1,67 @@
+# Fabrique M9T.dmg sur un Mac de GitHub, puis essaie ce même fichier sur deux macOS et deux puces.
+name: Mac
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fabriquer:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Assembler la page
+        run: python3 build.py && git diff --exit-code --stat dist/M9T.html
+      - name: Tests des lecteurs et du calcul
+        run: node tests/run.js
+      - name: Fabriquer M9T.dmg
+        run: mac/build.sh && shasum -a 256 dist/M9T.dmg
+      - name: Fabriquer les versions d'essai
+        run: ESSAI=1 SORTIE=pret mac/build.sh && ESSAI=1 SORTIE=pret/v9 VERSION=9.9.9 mac/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: M9T.dmg
+          path: dist/M9T.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: versions-essai
+          path: pret/
+          retention-days: 3
+          if-no-files-found: error
+  essayer:
+    needs: fabriquer
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: M9T.dmg
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: versions-essai
+          path: pret
+      - name: Essayer l'app
+        run: IMAGES=pret mac/essai.sh
+      - name: Garder les images des essais
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: essai-${{ matrix.os }}
+          path: |
+            essai/*.png
+            essai/*.txt
+            essai/*.err
+          if-no-files-found: ignore

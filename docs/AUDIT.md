@@ -171,10 +171,10 @@ Un boardview donne la place des broches, rarement la taille des pièces. Sur un 
 
 ## Programme Mac
 
-`M9T.app` montre la même page dans une fenêtre macOS (`mac/M9T.swift`), pour puce Apple et Intel, à partir de macOS 13. Elle n'est pas encore publiée.
+`M9T.app` montre la même page dans une fenêtre macOS (`mac/M9T.swift`), pour puce Apple et Intel, à partir de macOS 13. Elle est livrée dans `M9T.dmg`.
 
-- **Jamais fabriquée ni essayée.** `mac/build.sh` et `mac/essai.sh` sont prêts, mais demandent un Mac. L'essai prévu : ouvrir une carte et son schéma, les retrouver après redémarrage, réseau fermé, et mise à jour avec un faux GitHub (à jour, fichier modifié, version qui ment, remplacement, redémarrage, données gardées).
-- **Restera à voir à la main** : un Mac d'atelier, macOS 13, le son du multimètre, la boîte « Ouvrir » et le glisser-déposer à la souris.
+- **Essais** : `mac/essai.sh` la fabrique et l'essaie sur des Mac de GitHub, macOS 26 sur puce Apple et macOS 15 sur Intel : ouvrir une carte et son schéma, les retrouver après redémarrage, réseau fermé, et mise à jour avec un faux GitHub (à jour, fichier modifié, version qui ment, remplacement, redémarrage, données gardées).
+- **Non essayé** : un Mac d'atelier, macOS 13 et 14, l'avertissement à la première ouverture, le son du multimètre, la boîte « Ouvrir » et le glisser-déposer à la souris.
 - **Non signée par un compte Apple payant** : macOS la bloque à la première ouverture. Le mode d'emploi est dans l'image disque et dans le README.
 
 ## État des fonctions
@@ -204,7 +204,7 @@ Base de composants, base de cartes saines, machine simulée pour iPhone et iPad,
 - Le type d'une ligne vient de son nom et de ses bobines. Une alimentation de processeur au nom inhabituel est jugée comme une alimentation ordinaire, tant qu'elle n'a pas de référence.
 - Quand les deux faces sont dessinées côte à côte, rien dans le fichier ne dit laquelle est le dessus. M9T le déduit du sens des puces ; un bouton permet d'échanger.
 - Quand un fichier ne donne pas la taille des pastilles, elle est estimée. Le rapport le dit.
-- La page a été essayée dans le moteur de Chrome seulement. Pas dans Safari, ni dans Firefox, ni sous Windows 10.
+- La page a été essayée dans le moteur de Chrome, et dans celui de Safari avec l'application Mac. Pas dans Firefox, ni sous Windows 10.
 
 ## Architecture
 

@@ -482,11 +482,11 @@ enum Trial {
         Task {
             do {
                 print(try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page) as? String ?? "(rien)")
-                if let photo = env["M9T_ESSAI_PHOTO"], let tiff = try await web.takeSnapshot(configuration: nil).tiffRepresentation {
-                    try NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: photo))
-                }
             } catch {
                 print("RATÉ : \(error)")
+            }
+            if let photo = env["M9T_ESSAI_PHOTO"], let tiff = try? await web.takeSnapshot(configuration: nil).tiffRepresentation {
+                try? NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: photo))
             }
             fflush(stdout)
             NSApp.terminate(nil)
